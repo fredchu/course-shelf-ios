@@ -20,15 +20,31 @@ struct PlayerScreen: View {
     @State private var toastNote: Note?
     @State private var toastTask: Task<Void, Never>?
 
+    // all：iPhone 一個畫面全包。Vision Pro 拆兩個視窗：video 只放影片、controls 放標題書籤備註段落，共用同一個 model
+    enum Role { case all, video, controls }
+    private let role: Role
+
     init(videoID: String, startAt: Double?) {
         _model = StateObject(wrappedValue: PlayerModel(videoID: videoID, startAt: startAt))
+        role = .all
+    }
+
+    init(model: PlayerModel, role: Role) {
+        _model = StateObject(wrappedValue: model)
+        self.role = role
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            if !landscape {
+            if !landscape && role != .video {
                 HStack {
-                    Button { dismiss() } label: {
+                    Button {
+                        #if os(visionOS)
+                        PlayerHub.shared.close()  // 主視窗收到通知會一起關掉播放器視窗
+                        #else
+                        dismiss()
+                        #endif
+                    } label: {
                         Image(systemName: "chevron.down")
                             .font(.title3.weight(.semibold))
                             .foregroundStyle(Theme.ink)
@@ -46,10 +62,11 @@ struct PlayerScreen: View {
             }
 
             // 打橫、轉回直的都是同一個播放器，不會重新載入
+            if role != .controls {
             PlayerView(model: model)
                 .aspectRatio(16 / 9, contentMode: .fit)
-                .frame(maxWidth: .infinity, maxHeight: landscape ? .infinity : nil)
-                .background(landscape ? Color.black : Theme.screen)
+                .frame(maxWidth: .infinity, maxHeight: landscape || role == .video ? .infinity : nil)
+                .background(landscape || role == .video ? Color.black : Theme.screen)
             #if os(visionOS)
                 // Vision Pro 的系統播放器不畫 contentOverlayView，字幕、2×、段落標示改由這裡畫
                 .overlay(alignment: .bottom) {
@@ -77,8 +94,9 @@ struct PlayerScreen: View {
                     }
                 }
             #endif
+            }
 
-            if !landscape {
+            if !landscape && role != .video {
                 HStack(spacing: 12) {
                     Button {
                         addBookmark()
@@ -184,7 +202,8 @@ struct PlayerScreen: View {
         // 播放器自己的全螢幕會把這頁蓋住、SwiftUI 也會通知「消失」：那不是關閉，不能停掉影片（12-14 實機紀錄）
         .onDisappear {
             DebugLog.log("播放頁消失 全螢幕中=\(model.nativeFullScreen)")
-            guard !model.nativeFullScreen else { return }
+            // 拆成兩個視窗時，影片何時停由 PlayerHub 決定
+            guard role == .all, !model.nativeFullScreen else { return }
             toastTask?.cancel()
             toastTask = nil
             model.stop()
@@ -417,7 +436,9 @@ struct PlayerView: UIViewControllerRepresentable {
         label.backgroundColor = UIColor.black.withAlphaComponent(0.55)
         label.translatesAutoresizingMaskIntoConstraints = false
         #if os(visionOS)
-        let host: UIView? = nil  // Vision Pro 字幕走影片的字幕軌，這層時有時無會變兩個字幕（12-14 實機）
+        // Vision Pro 的系統播放器時有時無地畫這層（12-14 實機：字幕變兩個、看不見的段落標示被點到）：
+        // 字幕走影片的字幕軌、2× 由 SwiftUI 畫、段落看下方清單，這層一概不用
+        let host: UIView? = nil
         #else
         let host = pvc.contentOverlayView
         #endif
@@ -438,7 +459,7 @@ struct PlayerView: UIViewControllerRepresentable {
         badge.clipsToBounds = true
         badge.isHidden = true
         badge.translatesAutoresizingMaskIntoConstraints = false
-        if let overlay = pvc.contentOverlayView {
+        if let overlay = host {
             overlay.addSubview(badge)
             NSLayoutConstraint.activate([
                 badge.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
@@ -454,7 +475,7 @@ struct PlayerView: UIViewControllerRepresentable {
         partLabel.clipsToBounds = true
         partLabel.alpha = 0
         partLabel.translatesAutoresizingMaskIntoConstraints = false
-        if let overlay = pvc.contentOverlayView {
+        if let overlay = host {
             overlay.addSubview(partLabel)
             NSLayoutConstraint.activate([
                 partLabel.leadingAnchor.constraint(equalTo: overlay.leadingAnchor, constant: 12),
@@ -568,7 +589,11 @@ struct PlayerView: UIViewControllerRepresentable {
             let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
             tap.cancelsTouchesInView = false
             tap.delegate = self
+            #if os(visionOS)
+            return [makeHold()]  // 段落標示不畫，點擊也不用判斷
+            #else
             return [makeHold(), tap]
+            #endif
         }
 
         // 按住畫面 0.4 秒變 2 倍速。跟播放器自己的點擊手勢同時辨識，不搶掉點一下叫出工具列

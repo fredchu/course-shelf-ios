@@ -28,10 +28,59 @@ struct CourseShelfApp: App {
                 RootView().id(server)
             }
         }
+        #if os(visionOS)
+        // Vision Pro：播放器單獨一個視窗，可以跟課架網頁並排
+        WindowGroup(id: PlayerWindow.id, for: String.self) { _ in
+            PlayerWindow()
+        }
+        .defaultSize(width: 1280, height: 720)
+        #endif
     }
 }
 
-struct PlayRequest: Identifiable, Equatable {
+#if os(visionOS)
+// Vision Pro：影片在獨立的播放器視窗，標題、書籤、備註、段落留在主視窗，兩邊共用這裡的同一個 PlayerModel。
+// 播放器視窗永遠只有一個：開視窗都用同一個值，系統會把已開著的那個叫到前面；換片就換這裡的 model
+@MainActor final class PlayerHub: ObservableObject {
+    static let shared = PlayerHub()
+    @Published private(set) var model: PlayerModel?
+    @Published private(set) var request: PlayRequest?
+    static let closed = Notification.Name("PlayerHub.closed")
+
+    func play(_ req: PlayRequest) {
+        model?.stop()
+        request = req
+        model = PlayerModel(videoID: req.id, startAt: req.at)
+    }
+
+    func close() {
+        guard let model else { return }
+        model.stop()
+        self.model = nil
+        request = nil
+        NotificationCenter.default.post(name: PlayerHub.closed, object: nil)
+    }
+}
+
+struct PlayerWindow: View {
+    static let id = "player"
+    static let value = "main"
+    @ObservedObject private var hub = PlayerHub.shared
+
+    var body: some View {
+        Group {
+            if let model = hub.model, let req = hub.request {
+                PlayerScreen(model: model, role: .video).id(req)
+            } else {
+                Color.black
+            }
+        }
+        .onDisappear { hub.close() }  // 按視窗下方的關閉鈕：影片也停
+    }
+}
+#endif
+
+struct PlayRequest: Identifiable, Hashable {
     let id: String
     let at: Double?
 }
@@ -45,6 +94,11 @@ struct RootView: View {
     @State private var showCourse = false
     @State private var showOffline = false
     @State private var pendingOfflineID: String?
+    #if os(visionOS)
+    @ObservedObject private var hub = PlayerHub.shared
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
+    #endif
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
@@ -96,6 +150,24 @@ struct RootView: View {
                 showOffline = false
             }
         }
+        #if os(visionOS)
+        .onChange(of: request) { _, req in
+            guard let req else { return }
+            request = nil
+            hub.play(req)
+            openWindow(id: PlayerWindow.id, value: PlayerWindow.value)
+        }
+        .overlay {
+            if let model = hub.model, let req = hub.request {
+                PlayerScreen(model: model, role: .controls).id(req)
+                    .background(Theme.ground)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: PlayerHub.closed)) { _ in
+            dismissWindow(id: PlayerWindow.id, value: PlayerWindow.value)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { reloadToken += 1 }
+        }
+        #else
         // 關掉播放畫面時最後一筆進度還在送，等一下再重新整理網頁，首頁才看得到新進度
         .fullScreenCover(item: $request, onDismiss: {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
@@ -104,6 +176,7 @@ struct RootView: View {
         }) { req in
             PlayerScreen(videoID: req.id, startAt: req.at)
         }
+        #endif
     }
 
     // 下載中：「已下載」鈕底部進度（全部下載中影片的平均），右上角標還剩幾支
