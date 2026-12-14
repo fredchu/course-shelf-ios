@@ -40,7 +40,8 @@ struct PlayerScreen: View {
                 HStack {
                     Button {
                         #if os(visionOS)
-                        PlayerHub.shared.close()
+                        EventLog.log("tapClose")
+                        PlayerHub.shared.close(reason: "tapClose")
                         #else
                         dismiss()
                         #endif
@@ -59,6 +60,9 @@ struct PlayerScreen: View {
                     }
                     Spacer()
                     downloadButton
+                        #if os(visionOS)
+                        .accessibilityIdentifier("player.download")
+                        #endif
                 }
                 .padding(.horizontal).padding(.vertical, 8)
             }
@@ -92,21 +96,17 @@ struct PlayerScreen: View {
                             .allowsHitTesting(false)
                     }
                 }
-                .overlay(alignment: .top) {
-                    if model.boosting {
-                        Text(" 2× ▶▶ ")
-                            .font(Theme.numeric(17, bold: true))
-                            .foregroundStyle(Theme.manilaInk)
-                            .background(Theme.manilaLit, in: RoundedRectangle(cornerRadius: 4))
-                            .padding(.top, 16)
-                            .allowsHitTesting(false)
-                    }
-                }
             #endif
             }
 
             if !landscape && role != .video {
                 HStack(spacing: 12) {
+                    #if os(visionOS)
+                    Button("2×") { model.toggleSpeed2x() }
+                        .tint(model.speed == 2 ? Theme.green : Theme.manilaInk.opacity(0.2))
+                        .accessibilityIdentifier("player.speed2x")
+                        .accessibilityAddTraits(model.speed == 2 ? .isSelected : [])
+                    #endif
                     Button {
                         addBookmark()
                     } label: {
@@ -271,9 +271,21 @@ struct PlayerScreen: View {
 
     @ViewBuilder
     private var downloadButton: some View {
+        #if os(visionOS)
+        let accent = Theme.ink
+        let track = Theme.ink.opacity(0.3)
+        let retry = Theme.ink
+        #else
+        let accent = Theme.tint
+        let track = Theme.line
+        let retry = Theme.warn
+        #endif
         switch downloads.state(model.videoID) {
         case .none:
             Button {
+                #if os(visionOS)
+                EventLog.log("tapDownload", "download")
+                #endif
                 confirmDownload = true
             } label: {
                 Image(systemName: "arrow.down.circle")
@@ -287,18 +299,21 @@ struct PlayerScreen: View {
         case .queued, .downloading:
             let progress = downloads.state(model.videoID).progress
             Button {
+                #if os(visionOS)
+                EventLog.log("tapDownload", "cancel")
+                #endif
                 confirmCancelDownload = true
             } label: {
                 ZStack {
                     Circle()
-                        .stroke(Theme.line, lineWidth: 2.5)
+                        .stroke(track, lineWidth: 2.5)
                     Circle()
                         .trim(from: 0, to: min(max(progress, 0), 1))
-                        .stroke(Theme.tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                        .stroke(accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                     Image(systemName: "stop.fill")
                         .font(.system(size: 8))
-                        .foregroundStyle(Theme.tint)
+                        .foregroundStyle(accent)
                 }
                 .frame(width: 24, height: 24)
                 .frame(width: 44, height: 44).contentShape(Rectangle())
@@ -308,22 +323,28 @@ struct PlayerScreen: View {
 
         case .done:
             Button {
+                #if os(visionOS)
+                EventLog.log("tapDownload", "delete")
+                #endif
                 confirmDeleteDownload = true
             } label: {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.title3)
-                    .foregroundStyle(Theme.tint)
+                    .foregroundStyle(accent)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .accessibilityLabel("已下載")
 
         case .failed:
             Button {
+                #if os(visionOS)
+                EventLog.log("tapDownload", "retry")
+                #endif
                 if let detail = model.detail { downloads.start(detail) }
             } label: {
                 Image(systemName: "arrow.clockwise.circle")
                     .font(.title3)
-                    .foregroundStyle(Theme.warn)
+                    .foregroundStyle(retry)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .disabled(model.detail == nil)
@@ -453,7 +474,7 @@ struct PlayerView: UIViewControllerRepresentable {
         label.translatesAutoresizingMaskIntoConstraints = false
         #if os(visionOS)
         // Vision Pro 的系統播放器時有時無地畫這層（12-14 實機：字幕變兩個、看不見的段落標示被點到）：
-        // 字幕走影片的字幕軌、2× 由 SwiftUI 畫、段落看下方清單，這層一概不用
+        // 字幕走影片的字幕軌、2× 由控制欄切換、段落看下方清單，這層一概不用
         let host: UIView? = nil
         #else
         let host = pvc.contentOverlayView
@@ -607,7 +628,7 @@ struct PlayerView: UIViewControllerRepresentable {
             tap.cancelsTouchesInView = false
             tap.delegate = self
             #if os(visionOS)
-            return [makeHold()]  // 段落標示不畫，點擊也不用判斷
+            return []
             #else
             return [makeHold(), tap]
             #endif
@@ -625,6 +646,9 @@ struct PlayerView: UIViewControllerRepresentable {
         func playerViewController(_ pvc: AVPlayerViewController,
                                   willBeginFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator) {
             DebugLog.log("全螢幕 開始")
+            #if os(visionOS)
+            EventLog.log("fullScreenBegin")
+            #endif
             model?.nativeFullScreen = true
             coordinator.animate(alongsideTransition: nil) { context in
                 DebugLog.log("全螢幕 開始完成 cancelled=\(context.isCancelled)")
@@ -640,6 +664,9 @@ struct PlayerView: UIViewControllerRepresentable {
 
         func playerViewController(_ pvc: AVPlayerViewController,
                                   willEndFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator) {
+            #if os(visionOS)
+            EventLog.log("fullScreenEnd")
+            #endif
             DebugLog.log("全螢幕 結束")
             Task { @MainActor in self.closePanel() }
             for g in fullScreenGestures { g.view?.removeGestureRecognizer(g) }

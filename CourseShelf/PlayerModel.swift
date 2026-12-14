@@ -13,7 +13,16 @@ final class PlayerModel: ObservableObject {
     @Published var subtitle: String?
     // Vision Pro：字幕已做成影片的字幕軌、由系統播放器畫，App 自己就不再畫
     @Published var nativeSubtitles = false
+    #if os(visionOS)
+    @Published private(set) var speed: Float = 1
+    @Published var partIndex: Int? {
+        didSet {
+            if oldValue != partIndex, let item = player.currentItem { applyExternalMetadata(to: item) }
+        }
+    }
+    #else
     @Published var partIndex: Int?
+    #endif
     @Published var boosting = false
     @Published var nativeFullScreen = false
     private var rateBeforeBoost: Float = 1
@@ -37,7 +46,46 @@ final class PlayerModel: ObservableObject {
     init(videoID: String, startAt: Double?) {
         self.videoID = videoID
         self.startAt = startAt
+        #if os(visionOS)
+        player.publisher(for: \.defaultRate, options: [.initial, .new])
+            .removeDuplicates()
+            .handleEvents(receiveOutput: { [weak player] speed in
+                EventLog.log("rate", "rate=\(player?.rate ?? 0) defaultRate=\(speed)")
+            })
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.speed = $0 }.store(in: &bag)
+        player.publisher(for: \.rate, options: [.new]).removeDuplicates()
+            .sink { [weak player] rate in
+                EventLog.log("rate", "rate=\(rate) defaultRate=\(player?.defaultRate ?? 0)")
+            }.store(in: &bag)
+        #endif
     }
+
+    #if os(visionOS)
+    func toggleSpeed2x() {
+        EventLog.log("tapSpeed2x", "rate=\(player.rate) defaultRate=\(player.defaultRate)")
+        let playing = player.rate > 0
+        let target: Float = player.defaultRate == 2 ? 1 : 2
+        player.defaultRate = target
+        if playing { player.rate = target }
+    }
+
+    private func applyExternalMetadata(to item: AVPlayerItem) {
+        guard let detail else { return }
+        let titles = PlayerTitles.make(videoTitle: detail.title, courseTitle: detail.course_title,
+                                       parts: detail.parts, partIndex: partIndex)
+        func metadata(_ id: AVMetadataIdentifier, _ text: String) -> AVMetadataItem {
+            let entry = AVMutableMetadataItem()
+            entry.identifier = id
+            entry.extendedLanguageTag = "und"
+            entry.value = text as NSString
+            return entry
+        }
+        var entries = [metadata(.commonIdentifierTitle, titles.title)]
+        if let subtitle = titles.subtitle { entries.append(metadata(.iTunesMetadataTrackSubTitle, subtitle)) }
+        item.externalMetadata = entries
+    }
+    #endif
 
     var currentTime: Double {
         let s = player.currentTime().seconds
@@ -68,6 +116,9 @@ final class PlayerModel: ObservableObject {
         DebugLog.log("開啟影片 \(videoID) 已開過=\(started)")
         guard !started, canContinueStart else { return }
         started = true
+        #if os(visionOS)
+        EventLog.log("modelStart", videoID)
+        #endif
         do {
             ProgressSync.flush()
             let downloads = DownloadCenter.shared
@@ -102,6 +153,7 @@ final class PlayerModel: ObservableObject {
             let (item, native) = await SubtitleTrack.item(url: url, cues: cues.all)
             guard canContinueStart else { return }
             nativeSubtitles = native
+            applyExternalMetadata(to: item)
             player.replaceCurrentItem(with: item)
             #else
             player.replaceCurrentItem(with: AVPlayerItem(url: url))
@@ -137,6 +189,9 @@ final class PlayerModel: ObservableObject {
     }
 
     func stop() {
+        #if os(visionOS)
+        EventLog.log("modelStop", videoID)
+        #endif
         report()
         stopped = true
         player.currentItem?.cancelPendingSeeks()

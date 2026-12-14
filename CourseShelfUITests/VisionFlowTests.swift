@@ -92,7 +92,7 @@ final class VisionFlowTests: ShelfUITestCase {
 
     // 主視窗關掉 → 影片繼續播 → 3 秒後播放器視窗自己發「開主視窗」（測試模式代替按「課架」鈕）→ 主視窗接上同一支影片
     func testMainWindowClosedPlayerSurvives() {
-        app.launchEnvironment["UITEST_REOPEN_MAIN"] = "1"
+        app.launchEnvironment["UITEST_REOPEN_MAIN"] = "3"
         openVideo()
         let original = title.label
         app.buttons["test.dismissMainWindow"].tap()
@@ -119,12 +119,61 @@ final class VisionFlowTests: ShelfUITestCase {
     // 規格 R2：主視窗關掉後出現一個不是活視窗的播放器視窗（模擬實機殘留），主視窗不可被它叫回來
     func testStrayPlayerAfterMainClosed() {
         app.launchEnvironment["UITEST_STRAY_AFTER_MAIN_CLOSE"] = "1"
+        app.launchEnvironment["UITEST_REOPEN_MAIN"] = "12"
         openVideo()
+        let original = title.label
         app.buttons["test.dismissMainWindow"].tap()
-        waitUntil(5, "主視窗沒關閉") { webCount == 0 }
-        sleep(8)
+        waitUntil(5, "主視窗沒關閉") { webCount == 0 && !controls.exists }
+        XCTAssertFalse(web.waitForExistence(timeout: 8), "主視窗過早出現")
         XCTAssertEqual(webCount, 0, "殘留的播放器視窗把主視窗叫回來了")
         XCTAssertEqual(videoCount, 1, "影片不見了")
+        waitUntil(15, "測試掛鉤沒有叫回主視窗與原影片") {
+            webCount == 1 && controls.exists && title.exists && title.label == original
+        }
+        let stray = app.staticTexts["test.strayAppear"]
+        XCTAssertTrue(stray.exists)
+        XCTAssertGreaterThanOrEqual(Int(stray.label) ?? 0, 1)
+        XCTAssertEqual(playerWindowCount, 1, "主視窗和原播放器以外還有殘留視窗")
+        XCTAssertEqual(title.label, original)
+    }
+
+    func testSpeedToggle() {
+        openVideo()
+        let speed = app.buttons["player.speed2x"]
+        let rate = app.staticTexts["test.rate"]
+        func rates() -> [Float] {
+            guard rate.exists else { return [] }
+            return rate.label.split(separator: "/").compactMap { Float($0) }
+        }
+        waitUntil(15, "影片沒有開始播或 2× 不可按") {
+            (rates().first ?? 0) > 0 && speed.exists && speed.isHittable
+        }
+        let selected = speed.isSelected
+        for next in [!selected, selected] {
+            let target: Float = next ? 2 : 1
+            speed.tap()
+            waitUntil(10, "速度或選取狀態未切到 \(target)×") {
+                rates() == [target, target] && speed.isSelected == next
+            }
+        }
+    }
+
+    func testDownloadShowsState() {
+        openVideo()
+        let download = app.buttons["player.download"]
+        waitUntil(15, "下載鈕不可按") { download.exists && download.isEnabled && download.isHittable }
+        XCTAssertEqual(download.label, "下載")
+        download.tap()
+        let confirm = app.alerts.buttons["下載"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        waitUntil(30, "沒有顯示已下載") { download.exists && download.label == "已下載" }
+        pauseForScreenshot()
+        download.tap()
+        let delete = app.alerts.buttons["刪除"]
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        delete.tap()
+        waitUntil(10, "刪除後沒有回到下載") { download.exists && download.label == "下載" }
     }
 
     func testOpenMainWhileMainOpen() {

@@ -114,6 +114,7 @@
 - 下載鈕加固定識別碼 `player.download`，測試靠它找，不靠「下載」這個字（確認彈窗也有「下載」）。
 
 ### 第一階段的模擬器測試
+- **測試一律靜音**（12-14 Fred 要求：示範片的測試音在 Mac 上一直「嘟」）：`ShelfUITestCase` 啟動時帶 `UITEST_MUTE=1`；App 在 `UITEST_HOOKS=1` 且 `UITEST_MUTE=1` 時，`PlayerModel` 建立的 `AVPlayer` 一律 `isMuted = true`（iPhone、visionOS 都適用，只影響測試）。
 - 單元測試（`swift test`，ShelfCore）：`PlayerTitles` 四種情況。既有 25 個要過。
 - visionOS 介面測試：
   - 既有 9 個＋`testMainWindowClosedStaysClosed`＋`testStrayPlayerAfterMainClosed`（第 4 版會失敗，修好要過）。

@@ -4,6 +4,7 @@ import SwiftUI
 final class AppDelegate: NSObject, UIApplicationDelegate {
     #if os(visionOS)
     func application(_ application: UIApplication, didDiscardSceneSessions sessions: Set<UISceneSession>) {
+        EventLog.log("discardSessions", sessions.map { $0.persistentIdentifier.sessionTag }.joined(separator: ","))
         let hub = PlayerHub.shared
         guard let id = hub.playerSessionID, sessions.contains(where: { $0.persistentIdentifier == id }) else { return }
         hub.windowGone(hub.liveWindow, force: true)
@@ -28,6 +29,8 @@ struct CourseShelfApp: App {
 
     init() {
         #if os(visionOS)
+        EventLog.launch()
+        _ = PlayerHub.shared
         if uiTestHooks, ProcessInfo.processInfo.environment["UITEST_RESET_SERVER"] == "1" {
             UserDefaults.standard.removeObject(forKey: "shelf.server")
         }
@@ -47,12 +50,21 @@ struct CourseShelfApp: App {
                     RootView().id(server).frame(minWidth: 900, minHeight: 500)
                 }
             }
-            .onAppear { PlayerHub.shared.mainWindowCount += 1 }
-            .onDisappear { PlayerHub.shared.mainWindowCount -= 1 }
+            .background { SceneReader(role: "main", value: "main").allowsHitTesting(false) }
+            .onAppear {
+                let hub = PlayerHub.shared
+                hub.mainEverAppeared = true
+                hub.mainWindowCount += 1
+                EventLog.log("mainAppear", "mainWindowCount=\(hub.mainWindowCount)")
+            }
+            .onDisappear {
+                PlayerHub.shared.mainWindowCount -= 1
+                EventLog.log("mainDisappear", "mainWindowCount=\(PlayerHub.shared.mainWindowCount)")
+            }
         } defaultValue: { "main" }
         .defaultSize(width: 1280, height: 800)
         .windowResizability(.contentMinSize)
-        .onChange(of: server) { _, _ in PlayerHub.shared.close() }
+        .onChange(of: server) { _, _ in PlayerHub.shared.close(reason: "serverChange") }
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active {
                 ProgressSync.flush()
@@ -63,6 +75,7 @@ struct CourseShelfApp: App {
         WindowGroup(id: "player", for: String.self) { $value in
             PlayerWindowRoot(value: value)
         }
+        .restorationBehavior(.playerWindow)
         .defaultSize(width: 1280, height: 720)
         // 播放器視窗開在主視窗右邊，不要疊在主視窗前面擋住網頁和控制欄
         .defaultWindowPlacement { _, context in
@@ -89,6 +102,18 @@ private let uiTestHooks = ProcessInfo.processInfo.environment["UITEST_HOOKS"] ==
 
 #if os(visionOS)
 
+private extension String {
+    // 模擬器的 persistentIdentifier 可能共用 bundle ID 前綴。
+    var sessionTag: String { count > 12 ? "\(prefix(6))…\(suffix(6))" : self }
+}
+
+private extension SceneRestorationBehavior {
+    static var playerWindow: Self {
+        if #available(visionOS 26, *) { return .disabled }
+        return .automatic
+    }
+}
+
 @MainActor final class PlayerHub: ObservableObject {
     static let shared = PlayerHub()
     static let uiTestDismissPlayer = Notification.Name("PlayerHub.uiTestDismissPlayer")
@@ -109,11 +134,56 @@ private let uiTestHooks = ProcessInfo.processInfo.environment["UITEST_HOOKS"] ==
     @Published private(set) var liveWindow: String?
     @Published private(set) var closedCount = 0
     @Published var mainWindowCount = 0
+    @Published var mainEverAppeared = false
+    @Published var strayAppear = 0
+    #if DEBUG
+    @Published var nextMark = 1
+    #endif
     var playerSessionID: String?
+
+    private init() {
+        let events: [(Notification.Name, String)] = [
+            (UIScene.willConnectNotification, "sceneConnect"), (UIScene.didActivateNotification, "sceneActivate"),
+            (UIScene.willDeactivateNotification, "sceneDeactivate"), (UIScene.didEnterBackgroundNotification, "sceneBackground"),
+            (UIScene.willEnterForegroundNotification, "sceneForeground"), (UIScene.didDisconnectNotification, "sceneDisconnect")
+        ]
+        for (name, event) in events {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    guard let scene = note.object as? UIScene else { return }
+                    self?.sceneEvent(event, scene)
+                }
+            }
+        }
+    }
+
+    private func sceneEvent(_ event: String, _ scene: UIScene) {
+        let id = scene.session.persistentIdentifier
+        let scenes = UIApplication.shared.connectedScenes
+        let states = scenes.map { scene in
+            let state: String
+            switch scene.activationState {
+            case .foregroundActive: state = "foregroundActive"
+            case .foregroundInactive: state = "foregroundInactive"
+            case .background: state = "background"
+            default: state = "unattached"
+            }
+            return "\(scene.session.persistentIdentifier.sessionTag):\(state)"
+        }.sorted().joined(separator: ",")
+        let name = scene.session.configuration.name ?? ""
+        let role = id == playerSessionID ? "player" : (["main", "player"].contains(name) ? name : "?")
+        EventLog.log(event, "session=\(id.sessionTag) role=\(role) scenes=[\(states)]")
+        if event == "sceneDisconnect", id == playerSessionID, scenes.contains(where: {
+            $0 !== scene && ($0.activationState == .foregroundActive || $0.activationState == .foregroundInactive)
+        }) {
+            windowGone(liveWindow, force: false, reason: "disconnect")
+        }
+    }
     private var generation = 0
 
     func play(_ req: PlayRequest) -> String {
         let target = liveWindow ?? UUID().uuidString
+        defer { EventLog.log("play", "video=\(req.id) window=\(target.prefix(6)) generation=\(generation)") }
         if liveWindow == nil { liveWindow = target }
         if session?.videoID == req.id, session?.model.error == nil { return target }
 
@@ -125,8 +195,9 @@ private let uiTestHooks = ProcessInfo.processInfo.environment["UITEST_HOOKS"] ==
         return target
     }
 
-    func close() {
+    func close(reason: String) {
         guard session != nil || liveWindow != nil else { return }
+        EventLog.log("close", "reason=\(reason)")
         session?.stop()
         session = nil
         liveWindow = nil
@@ -136,32 +207,58 @@ private let uiTestHooks = ProcessInfo.processInfo.environment["UITEST_HOOKS"] ==
 
     func isLive(_ value: String?) -> Bool { value != nil && value == liveWindow }
 
-    func windowGone(_ value: String?, force: Bool) {
-        guard isLive(value), force || session?.model.nativeFullScreen != true else { return }
-        close()
+    func windowGone(_ value: String?, force: Bool, reason: String = "disappear") {
+        let closing = isLive(value) && (force || session?.model.nativeFullScreen != true)
+        EventLog.log("windowGone", "window=\(value?.prefix(6) ?? "?") force=\(force) closed=\(closing)")
+        if closing { close(reason: force ? "discardSessions" : reason) }
     }
 }
 
-// 只追蹤播放器所屬的 scene；進背景斷線並不代表使用者關窗。
-private struct PlayerSceneReader: UIViewRepresentable {
+#if DEBUG
+private struct MarkButton: View {
+    @ObservedObject private var hub = PlayerHub.shared
+    var body: some View {
+        Button("記號 \(hub.nextMark)") {
+            EventLog.log("mark", String(hub.nextMark))
+            hub.nextMark += 1
+        }.accessibilityIdentifier("debug.mark")
+    }
+}
+#endif
+
+private final class WindowBinding {
+    var id: String?
+    var visible = false
+    var rescue: Task<Void, Never>?
+}
+
+private struct SceneReader: UIViewRepresentable {
+    let role: String
     let value: String?
+    var binding: WindowBinding? = nil
 
     final class Reader: UIView {
-        var value: String?
+        var source: SceneReader?
+        private var recorded = Set<String>()
         override func didMoveToWindow() {
             super.didMoveToWindow()
             recordSession()
         }
 
         func recordSession() {
-            guard PlayerHub.shared.isLive(value), let scene = window?.windowScene else { return }
-            PlayerHub.shared.playerSessionID = scene.session.persistentIdentifier
+            guard let source, let scene = window?.windowScene else { return }
+            let id = scene.session.persistentIdentifier
+            source.binding?.id = id
+            if source.role == "player", PlayerHub.shared.isLive(source.value) { PlayerHub.shared.playerSessionID = id }
+            if recorded.insert(id).inserted {
+                EventLog.log("sceneBind", "session=\(id.sessionTag) role=\(source.role) window=\(source.value?.prefix(6) ?? "?")")
+            }
         }
     }
 
     func makeUIView(context: Context) -> Reader { Reader() }
     func updateUIView(_ view: Reader, context: Context) {
-        view.value = value
+        view.source = self
         view.recordSession()
     }
 }
@@ -171,6 +268,8 @@ private struct PlayerWindowRoot: View {
     @ObservedObject private var hub = PlayerHub.shared
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
+    @State private var binding = WindowBinding()
+    private var info: String { "window=\(value?.prefix(6) ?? "?") live=\(hub.isLive(value))" }
 
     var body: some View {
         ZStack {
@@ -179,16 +278,16 @@ private struct PlayerWindowRoot: View {
                 PlayerScreen(model: s.model, role: .video).id(s.generation)
             }
         }
-        .background { PlayerSceneReader(value: value).allowsHitTesting(false) }
+        .background { SceneReader(role: "player", value: value, binding: binding).allowsHitTesting(false) }
         // 測試用：影片載入後系統播放器接管整個視窗、附加列在模擬器也按不到，改由主視窗的測試鈕通知這裡關窗
         .onReceive(NotificationCenter.default.publisher(for: PlayerHub.uiTestDismissPlayer)) { _ in
             if uiTestHooks { dismissWindow() }
         }
-        // 測試用：附加列的「課架」鈕在模擬器按不到；主視窗關掉 3 秒後，改由這裡發同一個開主視窗指令
+        // 測試用：附加列的「課架」鈕在模擬器按不到；主視窗關掉指定秒數後，改由這裡發同一個開主視窗指令
         .task(id: hub.mainWindowCount) {
-            guard uiTestHooks, ProcessInfo.processInfo.environment["UITEST_REOPEN_MAIN"] == "1",
+            guard uiTestHooks, let seconds = Int(ProcessInfo.processInfo.environment["UITEST_REOPEN_MAIN"] ?? ""), seconds > 0,
                   hub.mainWindowCount == 0, hub.isLive(value) else { return }
-            try? await Task.sleep(for: .seconds(3))
+            try? await Task.sleep(for: .seconds(seconds))
             if !Task.isCancelled, hub.mainWindowCount == 0 { openWindow(id: "main", value: "main") }
         }
         // 測試用：主視窗關掉 1 秒後開一個不是活視窗的播放器視窗，模擬實機殘留的舊視窗（規格 R2）
@@ -199,22 +298,57 @@ private struct PlayerWindowRoot: View {
             if !Task.isCancelled, hub.mainWindowCount == 0 { openWindow(id: "player", value: UUID().uuidString) }
         }
         .ornament(attachmentAnchor: .scene(.bottom)) {
-            Button("課架") { openWindow(id: "main", value: "main") }
-                .accessibilityIdentifier("player.openMain")
-                .padding(8)
-                .glassBackgroundEffect()
+            HStack {
+                Button("課架") {
+                    EventLog.log("tapOpenMain")
+                    openWindow(id: "main", value: "main")
+                }.accessibilityIdentifier("player.openMain")
+                #if DEBUG
+                MarkButton()
+                #endif
+            }.padding(8).glassBackgroundEffect()
         }
-        .onAppear { reconcileWindow() }
+        .onAppear {
+            binding.visible = true
+            EventLog.log("playerAppear", info)
+            if uiTestHooks, !hub.isLive(value) { hub.strayAppear += 1 }
+            reconcileWindow()
+        }
+        .onChange(of: hub.mainEverAppeared) { _, _ in reconcileWindow() }
         .onChange(of: hub.liveWindow) { _, _ in reconcileWindow() }
         .onChange(of: hub.mainWindowCount) { _, _ in reconcileWindow() }
-        .onDisappear { hub.windowGone(value, force: false) }
+        .onDisappear {
+            binding.visible = false
+            binding.rescue?.cancel()
+            binding.rescue = nil
+            EventLog.log("playerDisappear", info)
+            hub.windowGone(value, force: false)
+        }
     }
 
     private func reconcileWindow() {
-        guard !hub.isLive(value) else { return }
-        if hub.mainWindowCount > 0 {
+        if hub.isLive(value) {
+            EventLog.log("playerDecide", "stay \(info)")
+        } else if hub.mainWindowCount > 0 || hub.mainEverAppeared {
+            EventLog.log("playerDecide", "dismissSelf \(info)")
+            guard binding.visible, binding.rescue == nil else { return }
+            let id = binding.id
+            binding.rescue = Task { @MainActor in
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                defer { binding.rescue = nil }
+                guard binding.visible else { return }
+                let detail = "session=\(id?.sessionTag ?? "?") \(info)"
+                guard let id, id == binding.id, !hub.isLive(value), id != hub.playerSessionID,
+                      let scene = UIApplication.shared.connectedScenes.first(where: { $0.session.persistentIdentifier == id }) else {
+                    EventLog.log("dismissRescueSkip", detail)
+                    return
+                }
+                EventLog.log("dismissNoEffect", detail)
+                UIApplication.shared.requestSceneSessionDestruction(scene.session, options: nil)
+            }
             dismissWindow()
         } else {
+            EventLog.log("playerDecide", "openMain \(info)")
             openWindow(id: "main", value: "main")
         }
     }
@@ -275,6 +409,12 @@ struct RootView: View {
                             .font(.caption2)
                             .accessibilityIdentifier("test.sceneCount")
                     }
+                    TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                        let player = hub.session?.model.player
+                        Text(verbatim: "\(player?.rate ?? 0)/\(player?.defaultRate ?? 0)")
+                            .font(.caption2).accessibilityIdentifier("test.rate")
+                    }
+                    Text("\(hub.strayAppear)").font(.caption2).accessibilityIdentifier("test.strayAppear")
                     #endif
                     ForEach(0..<2, id: \.self) { n in
                         Button { NotificationCenter.default.post(name: ShelfWebView.uiTestClick, object: n) } label: {
@@ -284,6 +424,9 @@ struct RootView: View {
                         .accessibilityIdentifier("test.play.\(n)")
                     }
                 }
+                #if os(visionOS) && DEBUG
+                MarkButton()
+                #endif
                 if let courseID {
                     Button { showCourse = true } label: {
                         floatingIcon("square.and.arrow.down.on.square")
