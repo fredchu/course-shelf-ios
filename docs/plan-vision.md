@@ -1,6 +1,6 @@
 # Vision Pro 版：操作流程規格與測試計畫
 
-狀態：第 3 版（已依 pi 審查、agy 審查修訂）。iPhone 版行為不變（見「F12 iPhone 不退步」）。
+狀態：第 4 版（pi、agy 各審一輪＋pi 限縮審查一輪，剩餘意見已修）。可進入實作。iPhone 版行為不變（見「F12 iPhone 不退步」）。
 
 ## 背景與已知問題
 
@@ -23,9 +23,9 @@
 4. **播放器視窗自己管自己的去留**：
    - 「活視窗」的定義：`value != nil && value == hub.liveWindow`。`value` 為 `nil` 一律不是活視窗。
    - **只有活視窗才顯示影片**：`if 是活視窗, let s = hub.session { PlayerScreen(model: s.model, role: .video).id(s.generation) } else { Color.black }`。舊視窗在關閉動畫中、還原出來的孤兒視窗，都不會接上新影片，所以同一個 `AVPlayer` 永遠只掛在一個播放畫面上。
-   - 根節點 `.onAppear` 與 `.onChange(of: hub.liveWindow)`：不是活視窗 → 自己關掉。**但** `hub.mainWindowCount == 0` 時（只剩這個視窗），先 `openWindow(id: "main", value: "main")`，下一個 runloop 再 `dismissWindow()`，避免 App 一個視窗都不剩。
+   - 根節點 `.onAppear`、`.onChange(of: hub.liveWindow)`、`.onChange(of: hub.mainWindowCount)`：不是活視窗 → 若 `hub.mainWindowCount > 0` 就 `dismissWindow()` 關自己；若 `== 0`（只剩這個視窗）先 `openWindow(id: "main", value: "main")` 並**等** `mainWindowCount` 變成大於 0（由上面的 onChange 觸發），再確認自己仍不是活視窗才關。`mainWindowCount` 是 `@Published`。
    - 根節點 `.onDisappear` → `hub.windowGone(value, force: false)`；只有活視窗且不在系統全螢幕中才結束工作階段。
-   - **全螢幕中被關**：根節點用一個小 `UIViewRepresentable` 拿到自己的 `UIWindowScene`，監聽 `UIScene.didDisconnectNotification`（只認自己的 scene）→ `hub.windowGone(value, force: true)`，略過全螢幕判斷。scene 斷線一定是真的關了。
+   - **全螢幕中被關**：根節點用一個小 `UIViewRepresentable` 讀到自己的 `windowScene.session.persistentIdentifier`，活視窗時記到 `hub.playerSessionID`。`AppDelegate.application(_:didDiscardSceneSessions:)` 裡若包含 `hub.playerSessionID` → `hub.windowGone(liveWindow, force: true)`。只認「session 被丟棄」，**不用** `didDisconnectNotification`（背景時系統也會斷線，那不是關閉）。這條無法在模擬器自動測，列人工驗收。
 5. **關閉一律走 `hub.close()`**：開頭 `guard session != nil || liveWindow != nil else { return }`（冪等，不會重複加 `closedCount`）；取消啟動工作、`model.stop()`（照現有規則送最後進度）、`session = nil`、`liveWindow = nil`（播放器視窗看到後自己關）、`closedCount += 1`。
 6. **換片**：
    - 同一支且沒有錯誤（`session.videoID == req.id && session.model.error == nil`，不比時間點）→ 不重建。
@@ -35,7 +35,7 @@
 8. **回前景同步**：visionOS 在 App 層用 `scenePhase`（整個 App 的前景狀態）觸發 `ProgressSync.flush()`、`NotesSync.flush()`；`RootView` 原本的 scenePhase 處理包進 `#if !os(visionOS)`，避免重複。
 9. **主視窗找回來**：播放器視窗的 ornament（視窗下方的附加列）放一顆「課架」鈕（`player.openMain`），按了 `openWindow(id: "main", value: "main")`：主視窗開著就叫到前面，關了就重建。`hub.mainWindowCount` 由主視窗根節點 `onAppear`／`onDisappear` 加減。
 10. **播放失敗看得到**：`PlayerModel` 觀察 `currentItem.status`，`.failed` 時設 `error`；`failedToPlayToEndTimeNotification` 綁 `object: 目前的 item`、`.receive(on: .main)`、`guard !stopped` 後設 `error`。播放器視窗與控制欄都顯示錯誤文字。iPhone 也受益（只多顯示錯誤）。
-11. **快速換片不打架**：`PlayerModel.start()` 每個 `await` 之後都 `guard !stopped, !Task.isCancelled else { return }`；`catch` 在已停止或已取消時不設錯誤；seek 完成回呼與 `updateNowPlaying()` 也先檢查 `!stopped`；`stop()` 清掉 `nowPlayingBase`。這些對 iPhone 只有防呆作用。
+11. **快速換片不打架**：`PlayerModel.start()` 每個 `await` 之後都 `guard !stopped else { return }`；`Task.isCancelled` 的檢查**只在 visionOS**（`#if os(visionOS)`）加，因為 iPhone 的 `.task` 在進系統全螢幕時會被取消，加了會讓 iPhone 卡在啟動一半；`catch` 在已停止或已取消時不設錯誤；seek 完成回呼與 `updateNowPlaying()` 也先檢查 `!stopped`；`stop()` 清掉 `nowPlayingBase`。這些對 iPhone 只有防呆作用。
 12. **更換伺服器**：`CourseShelfApp` 的 `server` 改變時（visionOS）先 `PlayerHub.shared.close()`。
 
 ## 操作流程（做了什麼 → 應該看到什麼）
@@ -132,7 +132,11 @@
 - 伺服器用啟動參數設定：`["-shelf.server", "http://127.0.0.1:8850"]`，環境變數 `UITEST_HOOKS=1`。啟動後先等 `shelf.web` 出現。F1 另寫 `testFirstLaunchSetup`：帶 `UITEST_RESET_SERVER=1`、不帶伺服器參數，輸入網址按連線 → `shelf.web` 出現。
 - **第 0 步（實作者必做）**：先寫一個暫時測試印出 `app.debugDescription`，確認 WKWebView 裡影片連結的實際元素類型與標籤、播放器視窗在階層裡怎麼找、系統關窗鈕找不找得到。依結果決定查詢寫法，並在回報中附上關鍵片段。
 - 網頁元素一律限定在 `shelf.web` 底下找，必要時捲動，等 `isHittable` 再點。
-- 判斷視窗：用「含有 `player.video` 的元素存在／消失」與「含有 `shelf.web` 的元素存在」判斷，不用 `app.windows.count`。
+- 判斷視窗：
+  - 播放器視窗是否存在：看 `test.dismissPlayerWindow`（掛在播放器視窗根節點的 ornament，不受活視窗條件影響，視窗在它就在）的數量：開片、換片、立即重開後必須剛好 1；關閉後必須 0。只看 `player.video` 消失不夠（不是活視窗時內容會變黑，但視窗可能還在）。
+  - 播放內容：`player.video` 存在且只有 1 個。
+  - 主視窗：`shelf.web` 存在且只有 1 個。
+  - 不用 `app.windows.count`。
 - 書籤測試：先等備註分頁標籤的筆數 ≥ 3（示範片的備註已載入），再記下基準值；按書籤後驗證加一；再按 `player.bookmark.undo` 復原，驗證回到基準值（不留垃圾，也測到復原）。
 - 每個測試在開片後、操作前、操作後各存一張截圖附件；失敗時附 `app.debugDescription`。
 
@@ -152,7 +156,7 @@
 11. `testPhoneOpenAndClose`：點影片 → `player.video`、`player.bookmark` 出現；按 `player.close` → 回網頁。
 12. `testPhoneRotate`：開片後轉橫再轉直 → `player.video` 一直在、控制鈕回來。`tearDown` 一律轉回直的。
 
-人工驗收（模擬器做不到，交給實機）：捏住 2 倍速手感、系統全螢幕進出與全螢幕中關閉、真的聽有沒有兩個聲音、App 被系統結束後重開的還原（F6b）、系統視窗關閉鈕（若第 0 步找不到）。
+人工驗收（模擬器做不到，交給實機）：捏住 2 倍速手感、系統全螢幕進出與全螢幕中關閉（session 丟棄的處理）、真的聽有沒有兩個聲音、App 被系統結束後重開的還原（F6b）、系統視窗關閉鈕（若第 0 步找不到）。
 
 ## 不做的事
 - 不改伺服器、不改網頁。
