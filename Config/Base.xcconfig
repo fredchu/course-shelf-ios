@@ -1,0 +1,6 @@
+// 簽署設定。自己的開發者團隊代號與套件代號寫在 Config/Local.xcconfig（不進 git），
+// 從 Local.example.xcconfig 複製一份來改。
+DEVELOPMENT_TEAM =
+PRODUCT_BUNDLE_IDENTIFIER = com.example.courseshelf
+
+#include? "Local.xcconfig"

@@ -1,0 +1,4 @@
+// 複製成 Config/Local.xcconfig 再填自己的值。
+// Copy to Config/Local.xcconfig and fill in your own values.
+DEVELOPMENT_TEAM = ABCDE12345
+PRODUCT_BUNDLE_IDENTIFIER = com.yourname.courseshelf
