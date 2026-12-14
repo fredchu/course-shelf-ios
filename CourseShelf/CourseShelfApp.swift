@@ -91,6 +91,7 @@ private let uiTestHooks = ProcessInfo.processInfo.environment["UITEST_HOOKS"] ==
 
 @MainActor final class PlayerHub: ObservableObject {
     static let shared = PlayerHub()
+    static let uiTestDismissPlayer = Notification.Name("PlayerHub.uiTestDismissPlayer")
 
     struct Session {
         let generation: Int
@@ -179,19 +180,22 @@ private struct PlayerWindowRoot: View {
             }
         }
         .background { PlayerSceneReader(value: value).allowsHitTesting(false) }
+        // 測試用：影片載入後系統播放器接管整個視窗、附加列在模擬器也按不到，改由主視窗的測試鈕通知這裡關窗
+        .onReceive(NotificationCenter.default.publisher(for: PlayerHub.uiTestDismissPlayer)) { _ in
+            if uiTestHooks { dismissWindow() }
+        }
+        // 測試用：附加列的「課架」鈕在模擬器按不到；主視窗關掉 3 秒後，改由這裡發同一個開主視窗指令
+        .task(id: hub.mainWindowCount) {
+            guard uiTestHooks, ProcessInfo.processInfo.environment["UITEST_REOPEN_MAIN"] == "1",
+                  hub.mainWindowCount == 0, hub.isLive(value) else { return }
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled, hub.mainWindowCount == 0 { openWindow(id: "main", value: "main") }
+        }
         .ornament(attachmentAnchor: .scene(.bottom)) {
-            HStack {
-                Button("課架") { openWindow(id: "main", value: "main") }
-                    .accessibilityIdentifier("player.openMain")
-                if uiTestHooks {
-                    Button { dismissWindow() } label: {
-                        Text("關閉播放器").frame(minWidth: 44, minHeight: 44)
-                    }
-                    .accessibilityIdentifier("test.dismissPlayerWindow")
-                }
-            }
-            .padding(8)
-            .glassBackgroundEffect()
+            Button("課架") { openWindow(id: "main", value: "main") }
+                .accessibilityIdentifier("player.openMain")
+                .padding(8)
+                .glassBackgroundEffect()
         }
         .onAppear { reconcileWindow() }
         .onChange(of: hub.liveWindow) { _, _ in reconcileWindow() }
@@ -250,6 +254,20 @@ struct RootView: View {
                     Button { dismissWindow() } label: { floatingIcon("xmark") }
                         .accessibilityLabel("關閉主視窗")
                         .accessibilityIdentifier("test.dismissMainWindow")
+                    Button { NotificationCenter.default.post(name: PlayerHub.uiTestDismissPlayer, object: nil) } label: {
+                        floatingIcon("rectangle.badge.xmark")
+                    }
+                    .accessibilityLabel("關閉播放器視窗")
+                    .accessibilityIdentifier("test.dismissPlayerWindow")
+                    Button { openWindow(id: "main", value: "main") } label: { floatingIcon("rectangle.stack") }
+                        .accessibilityLabel("叫出課架主視窗")
+                        .accessibilityIdentifier("test.openMain")
+                    // 系統目前連著的視窗數（主視窗＋播放器視窗）。關窗時畫面不一定收到消失通知，只有這個數字準
+                    TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                        Text("\(UIApplication.shared.connectedScenes.count)")
+                            .font(.caption2)
+                            .accessibilityIdentifier("test.sceneCount")
+                    }
                     #endif
                     ForEach(0..<2, id: \.self) { n in
                         Button { NotificationCenter.default.post(name: ShelfWebView.uiTestClick, object: n) } label: {

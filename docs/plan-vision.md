@@ -134,6 +134,12 @@
 - **第 0 步結果（主 session 已在 visionOS 26.2 模擬器實測，12-14）**：
   - **網頁連結點不到**：WKWebView 裡的連結找得到（例如 `Link` 標籤「繼續播放 20261001 範例講座：開場」），但 `isHittable` 一律 false，`tap()` 失敗，座標點擊沒效果。改用測試鈕 `test.play.0`、`test.play.1`（主視窗右下，`UITEST_HOOKS=1` 才出現）：按了讓網頁自己點「第 n 支不同的影片連結」，後面網頁換頁 → App 攔截 → 開播放器的路線跟真的點一樣。iPhone 模擬器若點得到網頁連結就直接點，點不到也用同一組測試鈕。
   - **座標點擊在 visionOS 模擬器無效**；App 自己的 SwiftUI 按鈕用 `element.tap()` 正常。一律用 `tap()`。
+  - **播放器視窗裡的東西測試看不到（12-14 追加實測）**：影片一載入，系統播放器就接管整個視窗。App 放在視窗裡的按鈕，附加列（ornament）的按鈕也一樣，在模擬器時有時無，而且按不到。所以：
+    - 「從播放器視窗關閉」改按主視窗的 `test.dismissPlayerWindow`。它發通知，讓播放器視窗自己呼叫 `dismissWindow()`。
+    - 「主視窗開著時按課架」改按主視窗的 `test.openMain`，發的是同一個 `openWindow(id:"main")`。
+    - 「主視窗關掉後按課架」改用啟動參數 `UITEST_REOPEN_MAIN=1`：主視窗關掉 3 秒後，播放器視窗自己發同一個開主視窗指令。
+    - 附加列上真正的「課架」鈕列人工驗收。
+  - **播放器視窗數不能看畫面結構（12-14 追加實測）**：視窗關掉後，畫面結構還會殘留舊的 1280×720 視窗。關窗時 SwiftUI 也不一定呼叫 `onDisappear`。改讀主視窗測試專用的 `test.sceneCount`，它是系統目前連著的視窗數（`connectedScenes.count`），每 0.5 秒更新。播放器視窗數就是這個數字減 1。曾經用 `onDisappear` 計數，誤判成「視窗關不掉」，查證後是計數錯，App 沒錯。
   - **`player.video` 看不到**：系統播放器在 visionOS 換成自己的介面，`pvc.view` 的識別碼不會出現。判斷「有幾支影片在播」改數系統播放鈕 `UIA.LinearMediaKit.PlaybackControls.toggle-playback` 的數量（應為 1 或 0）。iPhone 上仍用 `player.video`（第 0 步沒測 iPhone，寫測試時先確認）。
   - **播放器視窗**：用 ornament 上的 `test.dismissPlayerWindow` 判斷存在與否（可行，已驗證）。系統視窗下方的關閉條在階層裡找不到 → 系統關閉鈕列人工驗收，自動測試用 `test.dismissPlayerWindow`。
   - **視窗會疊在一起**：播放器視窗原本開在主視窗正前方，擋住主視窗，點主視窗的按鈕會點到播放器。已加 `.defaultWindowPlacement`：播放器開在主視窗右邊（`WindowPlacement(.trailing(main))`）。這也是產品行為（實機上不再擋住網頁與控制欄）。

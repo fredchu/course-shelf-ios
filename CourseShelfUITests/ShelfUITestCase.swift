@@ -17,17 +17,51 @@ class ShelfUITestCase: XCTestCase {
         continueAfterFailure = false
     }
 
+    override func tearDown() {
+        if let run = testRun, run.totalFailureCount > 0 {
+            let hierarchy = XCTAttachment(string: app.debugDescription)
+            hierarchy.name = "app.debugDescription"
+            add(hierarchy)
+        }
+        super.tearDown()
+    }
+
+    let server = "http://127.0.0.1:8850"
+
+    // 首頁只列未看完的影片。用一般播放進度讓兩支 75 秒的示範片依序出現在「接著看」。
+    private func prepareVideos() {
+        for id in ["talk-audio", "talk-opening"] {
+            let saved = expectation(description: "準備 \(id) 進度")
+            var request = URLRequest(url: URL(string: "\(server)/api/progress/\(id)")!)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try! JSONSerialization.data(withJSONObject: [
+                "position": 16, "length": 75, "watched_at": Date().timeIntervalSince1970
+            ])
+            URLSession.shared.dataTask(with: request) { _, response, error in
+                XCTAssertNil(error)
+                XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+                saved.fulfill()
+            }.resume()
+            wait(for: [saved], timeout: 10)
+        }
+    }
+
     func launch(resetServer: Bool = false) {
         if resetServer {
             app.launchEnvironment["UITEST_RESET_SERVER"] = "1"
         } else {
-            app.launchArguments = ["-shelf.server", "http://127.0.0.1:8850"]
+            prepareVideos()
+            app.launchArguments = ["-shelf.server", server]
         }
         app.launchEnvironment["UITEST_HOOKS"] = "1"
         app.launch()
         if !resetServer {
-            XCTAssertTrue(web.waitForExistence(timeout: 20), "主視窗網頁沒出現")
-            sleep(2)
+            waitUntil(20, "主視窗網頁沒出現") { web.exists }
+            // iPhone 模擬器實測偶爾首頁要超過 15 秒才出內容（網頁框在、裡面空白），放寬到 30 秒
+            waitUntil(30, "首頁沒有示範片連結") {
+                web.links.matching(NSPredicate(format: "label CONTAINS %@", "範例講座：開場")).count > 0
+            }
         }
     }
 
@@ -36,8 +70,14 @@ class ShelfUITestCase: XCTestCase {
     var title: XCUIElement { app.staticTexts["player.title"] }
     var closeButton: XCUIElement { app.buttons["player.close"].firstMatch }
 
-    // 播放器視窗：visionOS 看 ornament 上的測試鈕（視窗在它就在）
-    var playerWindowCount: Int { app.buttons.matching(identifier: "test.dismissPlayerWindow").count }
+    // 播放器視窗數。實測兩個假象不能用：影片載入後 App 自己放在播放器視窗的東西測試看不到；
+    // 視窗關掉後，畫面結構還會殘留舊視窗。改讀主視窗上測試專用的 test.sceneCount
+    // （系統目前連著的視窗數），減掉主視窗 1 個。主視窗關著時讀不到，回傳 nil。
+    var playerWindowCount: Int? {
+        let label = app.staticTexts["test.sceneCount"]
+        guard label.exists, let scenes = Int(label.label) else { return nil }
+        return scenes - 1
+    }
 
     // 正在顯示的影片數：visionOS 數系統播放鈕；iPhone 數 player.video
     var videoCount: Int {

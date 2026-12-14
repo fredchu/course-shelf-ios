@@ -3,20 +3,137 @@ import XCTest
 #if os(visionOS)
 // Vision Pro 雙視窗流程（規格 F2–F7、測試案例 1–10）
 final class VisionFlowTests: ShelfUITestCase {
-    // 案例 1＋2：開片 → 播放器視窗與控制欄出現 → 控制欄關閉 → 兩者都消失、網頁還在
-    func testOpenAndCloseFromControls() {
+    private var webCount: Int { app.webViews.matching(identifier: "shelf.web").count }
+
+    // 播放器視窗下方附加列的「課架」鈕在模擬器按不到，影片載入後視窗內容也被系統播放器接管。
+    // 主視窗開著時改按主視窗的 test.openMain（同一個開視窗指令）；主視窗關掉時用 activate() 重新點開 App。
+    // 真正的「課架」鈕列人工驗收。
+    private var openMainButton: XCUIElement { app.buttons["test.openMain"] }
+
+    private func openVideo() {
         launch()
         playVideo(0)
         waitUntil(20, "播放器視窗沒出現") { playerWindowCount == 1 }
-        waitUntil(15, "控制欄沒出現") { controls.exists && title.exists }
+        waitUntil(15, "控制欄或示範片標題沒出現") {
+            controls.exists && title.exists && title.label == "20261001 範例講座：開場"
+        }
         waitUntil(15, "影片沒出現") { videoCount == 1 }
         pauseForScreenshot()
+    }
 
-        closeButton.tap()
+    private func checkClosed() {
         waitUntil(10, "播放器視窗沒關掉") { playerWindowCount == 0 }
         waitUntil(10, "控制欄沒消失") { !controls.exists }
-        XCTAssertTrue(web.exists, "網頁不見了")
+        XCTAssertEqual(webCount, 1, "主視窗網頁數量錯誤")
         XCTAssertEqual(videoCount, 0, "關閉後還有影片")
+        pauseForScreenshot()
+    }
+
+    func testOpenAndCloseFromControls() {
+        openVideo()
+        closeButton.tap()
+        checkClosed()
+    }
+
+    func testCloseFromPlayerWindow() {
+        openVideo()
+        app.buttons["test.dismissPlayerWindow"].tap()
+        checkClosed()
+    }
+
+    private func switchVideo(closeFirst: Bool) {
+        openVideo()
+        if closeFirst { closeButton.tap() }
+        playVideo(1)
+        waitUntil(20, "換片後播放器視窗沒出現") { playerWindowCount == 1 }
+        waitUntil(20, "新影片或控制欄沒出現") {
+            controls.exists && title.exists && title.label == "20261015 範例講座：只有聲音" && videoCount == 1
+        }
+        let newTitle = title.label
+        pauseForScreenshot()
+        if closeFirst { sleep(1) } // 加上截圖停留共 3 秒，檢查舊視窗的延遲關閉沒有關掉新片
+        XCTAssertEqual(title.label, newTitle)
+        XCTAssertTrue(controls.exists)
+        XCTAssertEqual(videoCount, 1)
+    }
+
+    func testSwitchVideo() {
+        switchVideo(closeFirst: false)
+    }
+
+    func testCloseThenImmediatelyOpen() {
+        switchVideo(closeFirst: true)
+    }
+
+    private var noteCount: Int? {
+        let tabs = app.segmentedControls["player.tabs"]
+        let notes = tabs.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "備註（")).firstMatch
+        guard notes.exists else { return nil }
+        return Int(notes.label.dropFirst(3).dropLast())
+    }
+
+    func testPartsAndBookmark() throws {
+        openVideo()
+        let part = app.buttons["part.row.1"]
+        waitUntil(15, "第 2 段沒出現") { part.exists }
+        part.tap()
+        waitUntil(10, "第 2 段沒選取") { part.isSelected }
+        pauseForScreenshot()
+
+        waitUntil(15, "示範片備註尚未載入") { (noteCount ?? 0) >= 3 }
+        let baseline = try XCTUnwrap(noteCount)
+        app.buttons["player.bookmark"].tap()
+        waitUntil(5, "書籤沒有新增一筆備註") { noteCount == baseline + 1 }
+        pauseForScreenshot()
+        app.buttons["player.bookmark.undo"].tap()
+        waitUntil(10, "復原後備註數不符") { noteCount == baseline }
+        pauseForScreenshot()
+    }
+
+    // 主視窗關掉 → 影片繼續播 → 3 秒後播放器視窗自己發「開主視窗」（測試模式代替按「課架」鈕）→ 主視窗接上同一支影片
+    func testMainWindowClosedPlayerSurvives() {
+        app.launchEnvironment["UITEST_REOPEN_MAIN"] = "1"
+        openVideo()
+        let original = title.label
+        app.buttons["test.dismissMainWindow"].tap()
+        waitUntil(3, "主視窗沒關閉") { webCount == 0 && !controls.exists }
+        XCTAssertEqual(videoCount, 1, "主視窗關掉後影片不見了")
+        waitUntil(20, "主視窗或原影片控制欄沒回來") {
+            webCount == 1 && controls.exists && title.exists && title.label == original
+        }
+        pauseForScreenshot()
+        XCTAssertEqual(playerWindowCount, 1)
+        XCTAssertEqual(videoCount, 1)
+    }
+
+    func testOpenMainWhileMainOpen() {
+        openVideo()
+        openMainButton.tap()
+        pauseForScreenshot()
+        XCTAssertEqual(webCount, 1)
+        XCTAssertTrue(controls.exists)
+        XCTAssertEqual(playerWindowCount, 1)
+        XCTAssertEqual(videoCount, 1)
+    }
+
+    func testSameVideoTwice() {
+        openVideo()
+        let original = title.label
+        playVideo(0)
+        pauseForScreenshot()
+        XCTAssertEqual(title.label, original)
+        XCTAssertEqual(videoCount, 1)
+    }
+
+    func testFirstLaunchSetup() {
+        launch(resetServer: true)
+        let address = app.textFields.firstMatch
+        waitUntil(10, "沒有出現網址輸入欄") { address.exists && address.isHittable }
+        pauseForScreenshot()
+        address.tap()
+        address.typeText(server)
+        app.buttons["連線"].tap()
+        waitUntil(20, "連線後網頁沒出現") { webCount == 1 && !address.exists }
         pauseForScreenshot()
     }
 }
