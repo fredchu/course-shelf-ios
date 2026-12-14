@@ -90,6 +90,11 @@
 - `PlayerHub` 監聽 `UIScene.didDisconnectNotification`，在主執行緒同步處理：
   - 斷線的 scene 的 sessionID 等於 `hub.playerSessionID`，**而且**當下有其他 scene 在前景（`foregroundActive` 或 `foregroundInactive`）→ `windowGone(liveWindow, force: false)`，`close` 的 reason 寫 `disconnect`。
   - 其他情況只記錄，不動作。
+- **12-14 紀錄修正**（模擬器事件紀錄第一次使用就抓到）：
+  - Vision Pro 上影片一載入，系統就報 `fullScreenBegin`，之後從不報 `fullScreenEnd`（30 次播放都一樣）。所以 `nativeFullScreen` 永遠是 true，上面 `force: false` 的關閉永遠被「全螢幕中不關」擋掉（紀錄：`sceneDisconnect role=player` 後 `windowGone force=false closed=false`）。
+  - 模擬器看不出來，是因為緊接著來的 `discardSessions` 用 `force: true` 關掉了；實機上這個通知不一定馬上來，這就是 R1 聲音繼續播的原因。
+  - 每次播放還會多連上一個角色不明的 scene，推測是系統播放器自己的畫面，所以「有其他前景 scene」不能當成「主視窗在前景」。
+  - 改法：`PlayerHub.mainSessions` 記主視窗的 sessionID（主視窗 reader 登記、斷線移除）。播放器斷線當下，有**主視窗**在前景 → `windowGone(liveWindow, force: true, reason: "disconnect")`；主視窗不在前景就不關。
 - 已知沒處理的情況（第二階段看紀錄再決定）：主視窗也在背景時關播放器、全螢幕中關閉、播放器是最後一個視窗。這三種都要在實機清單裡操作一次，看紀錄實際發生了什麼。
 
 **E. 全螢幕標題（R3，簡化版）**

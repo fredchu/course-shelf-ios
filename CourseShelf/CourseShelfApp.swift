@@ -7,7 +7,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         EventLog.log("discardSessions", sessions.map { $0.persistentIdentifier.sessionTag }.joined(separator: ","))
         let hub = PlayerHub.shared
         guard let id = hub.playerSessionID, sessions.contains(where: { $0.persistentIdentifier == id }) else { return }
-        hub.windowGone(hub.liveWindow, force: true)
+        hub.windowGone(hub.liveWindow, force: true, reason: "discardSessions")
     }
     #endif
 
@@ -140,6 +140,8 @@ private extension SceneRestorationBehavior {
     @Published var nextMark = 1
     #endif
     var playerSessionID: String?
+    // 主視窗的 scene；判斷「播放器斷線時主視窗還在前景」用，不能拿系統全螢幕自己開的 scene 來算
+    var mainSessions = Set<String>()
 
     private init() {
         let events: [(Notification.Name, String)] = [
@@ -173,10 +175,14 @@ private extension SceneRestorationBehavior {
         let name = scene.session.configuration.name ?? ""
         let role = id == playerSessionID ? "player" : (["main", "player"].contains(name) ? name : "?")
         EventLog.log(event, "session=\(id.sessionTag) role=\(role) scenes=[\(states)]")
+        if event == "sceneDisconnect" { mainSessions.remove(id) }
+        // Vision Pro 的影片一載入系統就報「進入全螢幕」且不再報結束，force: false 會永遠被全螢幕保護擋掉（12-14 紀錄）。
+        // 改看主視窗：播放器斷線當下主視窗在前景＝使用者關了播放器；主視窗不在前景就不關，保住背景續播。
         if event == "sceneDisconnect", id == playerSessionID, scenes.contains(where: {
-            $0 !== scene && ($0.activationState == .foregroundActive || $0.activationState == .foregroundInactive)
+            $0 !== scene && mainSessions.contains($0.session.persistentIdentifier)
+                && ($0.activationState == .foregroundActive || $0.activationState == .foregroundInactive)
         }) {
-            windowGone(liveWindow, force: false, reason: "disconnect")
+            windowGone(liveWindow, force: true, reason: "disconnect")
         }
     }
     private var generation = 0
@@ -210,7 +216,7 @@ private extension SceneRestorationBehavior {
     func windowGone(_ value: String?, force: Bool, reason: String = "disappear") {
         let closing = isLive(value) && (force || session?.model.nativeFullScreen != true)
         EventLog.log("windowGone", "window=\(value?.prefix(6) ?? "?") force=\(force) closed=\(closing)")
-        if closing { close(reason: force ? "discardSessions" : reason) }
+        if closing { close(reason: reason) }
     }
 }
 
@@ -250,6 +256,7 @@ private struct SceneReader: UIViewRepresentable {
             let id = scene.session.persistentIdentifier
             source.binding?.id = id
             if source.role == "player", PlayerHub.shared.isLive(source.value) { PlayerHub.shared.playerSessionID = id }
+            if source.role == "main" { PlayerHub.shared.mainSessions.insert(id) }
             if recorded.insert(id).inserted {
                 EventLog.log("sceneBind", "session=\(id.sessionTag) role=\(source.role) window=\(source.value?.prefix(6) ?? "?")")
             }

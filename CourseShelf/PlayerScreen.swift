@@ -272,10 +272,13 @@ struct PlayerScreen: View {
     @ViewBuilder
     private var downloadButton: some View {
         #if os(visionOS)
-        let accent = Theme.ink
-        let track = Theme.ink.opacity(0.3)
-        let retry = Theme.ink
+        // Vision Pro 按鈕底色固定是主色黃，圖示要用固定的深棕（manilaInk 淺色版），不能跟著深色模式變淺
+        let accent = Color(red: 0x3D / 255, green: 0x2F / 255, blue: 0x0C / 255)
+        let track = accent.opacity(0.3)
+        let retry = accent
+        let idle = accent
         #else
+        let idle = Theme.ink
         let accent = Theme.tint
         let track = Theme.line
         let retry = Theme.warn
@@ -290,7 +293,7 @@ struct PlayerScreen: View {
             } label: {
                 Image(systemName: "arrow.down.circle")
                     .font(.title3)
-                    .foregroundStyle(Theme.ink)
+                    .foregroundStyle(idle)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .disabled(model.detail == nil)

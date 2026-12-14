@@ -162,6 +162,12 @@ final class VisionFlowTests: ShelfUITestCase {
         openVideo()
         let download = app.buttons["player.download"]
         waitUntil(15, "下載鈕不可按") { download.exists && download.isEnabled && download.isHittable }
+        // 上一輪測試中途失敗會留下已下載的影片：先刪掉，從乾淨狀態開始
+        if download.label == "已下載" {
+            download.tap()
+            app.alerts.buttons["刪除"].tap()
+            waitUntil(10, "清不掉上一輪留下的下載") { download.label == "下載" }
+        }
         XCTAssertEqual(download.label, "下載")
         download.tap()
         let confirm = app.alerts.buttons["下載"]
