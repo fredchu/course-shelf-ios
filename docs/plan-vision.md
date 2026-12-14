@@ -1,6 +1,6 @@
 # Vision Pro 版：操作流程規格與測試計畫
 
-狀態：第 5 版（加「第 5 版修正」一節，依 12-14 實機回報；agy 審過一輪並已修，待限縮複審）。第 4 版已實作並通過模擬器測試。iPhone 版行為不變（見「F12 iPhone 不退步」）。
+狀態：第 5 版定案（兩階段：先做簡單修正＋事件紀錄，實機紀錄回來再設計關窗邏輯）；待審查。第 4 版已實作並通過模擬器測試。iPhone 版行為不變（見「F12 iPhone 不退步」）。
 
 ## 背景與已知問題
 
@@ -37,6 +37,110 @@
 10. **播放失敗看得到**：`PlayerModel` 觀察 `currentItem.status`，`.failed` 時設 `error`；`failedToPlayToEndTimeNotification` 綁 `object: 目前的 item`、`.receive(on: .main)`、`guard !stopped` 後設 `error`。播放器視窗與控制欄都顯示錯誤文字。iPhone 也受益（只多顯示錯誤）。
 11. **快速換片不打架**：`PlayerModel.start()` 每個 `await` 之後都 `guard !stopped else { return }`；`Task.isCancelled` 的檢查**只在 visionOS**（`#if os(visionOS)`）加，因為 iPhone 的 `.task` 在進系統全螢幕時會被取消，加了會讓 iPhone 卡在啟動一半；`catch` 在已停止或已取消時不設錯誤；seek 完成回呼與 `updateNowPlaying()` 也先檢查 `!stopped`；`stop()` 清掉 `nowPlayingBase`。這些對 iPhone 只有防呆作用。
 12. **更換伺服器**：`CourseShelfApp` 的 `server` 改變時（visionOS）先 `PlayerHub.shared.close()`。
+
+## 第 5 版定案：兩階段（12-14，取代下面兩節草稿）
+
+### 為什麼改
+- 三輪審查（agy F1–F9、pi F10–F17、agy M1–M4）每輪都找到新的中等以上問題。「scene 帳本」設計越補越複雜。
+- 根本原因：設計建立在**沒驗證過的前提**上（實機關窗時系統會發哪些通知、順序如何）。模擬器測不到，論壇說法也互相矛盾。
+- Apple 不支援在 Vision Pro 實機上跑介面自動測試。實機這段只能靠人操作，所以要讓 App 自己記錄實際發生的事。
+- 做法：**第一階段**只做簡單、確定的修正，加上「事件紀錄」。Fred 照清單在實機操作一次，主 session 把紀錄抓回來自動檢查。**第二階段**再依實機紀錄的事實，決定關窗邏輯要不要加強。
+- 下面「第 5 版修正」「第 5 版補充」兩節保留當歷史；有衝突以本節為準。`SceneBook` 帳本、`WindowFate`、`reconcileDisconnected` **都不做**。
+
+### 第一階段要做的事（全部只在 visionOS，iPhone 零變動）
+
+**A. 事件紀錄（行車紀錄器）**
+- 新檔 `CourseShelf/EventLog.swift`：`enum EventLog { static func log(_ event: String, _ detail: String = "") }`。
+  - 寫到 App 資料夾的 `Documents/vision-events.log`，一行一筆：`本地時間(時:分:秒.毫秒)\t事件\t細節`。
+  - 寫檔在一個專用的序列佇列做，不卡畫面。每次 App 啟動先寫一行 `launch`，帶版本與編譯時間。
+  - 檔案超過 2 MB 時，把舊檔改名成 `vision-events.old.log`（覆蓋舊的），再開新檔。
+- 要記的事件（事件名用英文代號，方便程式檢查；細節放 sessionID 前 6 碼、視窗值前 6 碼）：
+  - 每個 scene：`sceneConnect`、`sceneActivate`、`sceneDeactivate`、`sceneBackground`、`sceneForeground`、`sceneDisconnect`。在 `PlayerHub` 的初始化監聽 `UIScene` 的這六個通知。細節要帶：sessionID、這個 scene 是主視窗或播放器（看 `session.configuration`／根視圖無法判斷時寫 `?`）、當下所有 scene 的 `activationState` 清單。
+  - `discardSessions`（`didDiscardSceneSessions`，帶所有 sessionID）。
+  - 主視窗：`mainAppear`、`mainDisappear`（帶 `mainWindowCount`）。
+  - 播放器視窗：`playerAppear`、`playerDisappear`（帶視窗值、是否活視窗）、`playerDecide`（`reconcileWindow` 的決定：`stay`／`dismissSelf`／`openMain`）。
+  - `PlayerHub`：`play`（影片 id、視窗值、generation）、`close`（呼叫來源，用參數 `reason: String` 帶入）、`windowGone`（視窗值、force、有沒有真的關）。
+  - `PlayerModel`：`modelStart`、`modelStop`、`rate`（每次 `rate` 或 `defaultRate` 改變，帶兩個值）、`fullScreenBegin`、`fullScreenEnd`。
+  - 使用者按鈕：`tapClose`（控制欄關閉）、`tapSpeed2x`、`tapDownload`、`mark`（見下）。
+- **步驟記號鈕**：主視窗右下（測試鈕那一區）加一顆「記號」鈕，只在 Debug 編譯（`#if DEBUG`）出現，識別碼 `debug.mark`。按一下寫一行 `mark` 並把序號加 1，按鈕上顯示目前序號。Fred 每做完清單的一步就按一次，紀錄就能按步驟切開。
+- **抓回電腦的工具** `~/bin/vision-events-pull <新資料夾>`（主 session 自己寫，不派工）：用 `xcrun devicectl device copy from --domain-type appDataContainer` 把兩個紀錄檔抓下來，再印出每個 `mark` 之間的事件摘要。
+- **自動檢查腳本** `scripts/check-vision-events.py`（主 session 寫）：讀紀錄，依實機清單逐步檢查，印出「第 N 步：通過／不通過＋原因」。
+
+**B. 播放器視窗不還原（取代 R2 的大部分修法）**
+- 播放器的 `WindowGroup` 加 `.restorationBehavior(.disabled)`。App 重開時不會還原舊播放器視窗，殘留視窗的來源少掉一大半。主視窗維持原本的還原行為。
+
+**C. 主視窗不再被叫回來（R2＋R6）**
+- `PlayerHub` 新增 `mainEverAppeared: Bool`（主視窗 `onAppear` 時設 true，不再改回 false）。
+- `PlayerWindowRoot.reconcileWindow()` 改成：
+  - 活視窗 → 不動。
+  - 不是活視窗，而且 `hub.mainWindowCount > 0` **或** `hub.mainEverAppeared` → `dismissWindow()` 關自己。
+  - 不是活視窗，主視窗從沒出現過（App 剛啟動、只還原出播放器）→ 照舊開主視窗。
+- 意思是：**使用者自己關掉主視窗之後，任何播放器視窗都不准把它叫回來。**
+- 加 `.onChange(of: hub.mainEverAppeared)` 觸發重新判斷。
+- 關自己之後 1 秒，如果這個視圖還在畫面上（`onDisappear` 沒來），記一筆 `dismissNoEffect`，再呼叫 `UIApplication.shared.requestSceneSessionDestruction(自己的 session, options: nil)`。session 由現有 `PlayerSceneReader` 的同類方法取得（不限活視窗，存在 `PlayerWindowRoot` 的 `@State`）。
+
+**D. 關閉條關播放器（R1，簡單版）**
+- `PlayerHub` 監聽 `UIScene.didDisconnectNotification`，在主執行緒同步處理：
+  - 斷線的 scene 的 sessionID 等於 `hub.playerSessionID`，**而且**當下有其他 scene 在前景（`foregroundActive` 或 `foregroundInactive`）→ `windowGone(liveWindow, force: false)`，`close` 的 reason 寫 `disconnect`。
+  - 其他情況只記錄，不動作。
+- 已知沒處理的情況（第二階段看紀錄再決定）：主視窗也在背景時關播放器、全螢幕中關閉、播放器是最後一個視窗。這三種都要在實機清單裡操作一次，看紀錄實際發生了什麼。
+
+**E. 全螢幕標題（R3，簡化版）**
+- ShelfCore 新增純函式 `PlayerTitles.make(videoTitle:courseTitle:parts:partIndex:) -> (title: String, subtitle: String?)`：
+  - 副標題：`partIndex` 有效 → 「n. 段落標題」（n 從 1 開始）；否則課程名稱不空 → 課程名稱；否則 nil。
+- `PlayerModel`（visionOS）新增 `applyExternalMetadata(to item: AVPlayerItem)`：
+  - 用 `AVMutableMetadataItem`，識別碼 `.commonIdentifierTitle`、`.iTunesMetadataTrackSubTitle`，`extendedLanguageTag = "und"`，整個陣列重給。
+- 時機：
+  1. `start()` 裡，在 `replaceCurrentItem` 之前，對剛建好的 item 套一次（明確傳入 item）。
+  2. `partIndex` 每次改變時，對 `player.currentItem` 再套一次（`partIndex` 的 `didSet` 內，`#if os(visionOS)`）。
+
+**F. 速度（R4）**
+- 系統播放器的速度選單**已經有了**（`PlayerScreen.swift` 的 `pvc.speeds`，0.75×～3×），不動。
+- 控制欄（書籤、備註那一列）加「2×」鈕，識別碼 `player.speed2x`：
+  - `PlayerModel` 新增 `@Published speed: Float`，在 `init` 用 KVO 觀察 `player.defaultRate`（`[.initial, .new]`）更新。
+  - 按鈕：`speed == 2` 時呈選取狀態，加 `.isSelected` trait。
+  - 按下呼叫 `toggleSpeed2x()`：`defaultRate == 2` → 設 1，否則設 2。正在播（`rate > 0`）時同時設 `rate`；暫停時只改 `defaultRate`。
+- visionOS 拿掉影片上的捏住 2 倍速手勢（`makeHold()` 不加到 visionOS）與「2× ▶▶」標示，因為系統播放器接管後收不到。
+
+**G. 下載鈕圖示（R5）**
+- visionOS 的 `downloadButton` 四種狀態：圖示與進度圈一律 `Theme.ink`，進度圈底圈 `Theme.ink.opacity(0.3)`。
+- 下載鈕加固定識別碼 `player.download`，測試靠它找，不靠「下載」這個字（確認彈窗也有「下載」）。
+
+### 第一階段的模擬器測試
+- 單元測試（`swift test`，ShelfCore）：`PlayerTitles` 四種情況。既有 25 個要過。
+- visionOS 介面測試：
+  - 既有 9 個＋`testMainWindowClosedStaysClosed`＋`testStrayPlayerAfterMainClosed`（第 4 版會失敗，修好要過）。
+  - `testSpeedToggle`：先等主視窗測試標籤 `test.rate`（`TimelineView` 每 0.5 秒更新，內容 `rate/defaultRate`）顯示 `rate > 0` → 記下按鈕選取狀態 → 按 → 等 `defaultRate` 與 `rate` 都變成目標值（原本不是 2 就變 2，是 2 就變 1）、選取狀態相反 → 再按 → 回到另一端。
+  - `testDownloadShowsState`：按 `player.download`（等它可按）→ 按確認彈窗的「下載」（`app.alerts.buttons`）→ 等 `player.download` 的標籤變「已下載」→ 停 2 秒給主 session 截圖 → 按它 → 確認刪除 → 標籤回到「下載」。
+- iPhone 介面測試：既有 2 個要過。
+- 主 session 截圖確認：已下載狀態的圖示看得見、控制欄 2× 鈕。
+
+### 實機操作清單（Fred 做，約 10 分鐘）
+- 每做完一步，按主視窗右下的「記號」。全部做完告訴主 session，主 session 抓紀錄自動檢查。
+- Fred 只需要回報「做完了」，以及有沒有哪一步做不到。
+1. 從主畫面點課架圖示開 App（不要從電腦開）。
+2. 點一支影片 → 等播放器出現在右邊並開始播。
+3. 用播放器下方的系統關閉條關掉播放器。（R1：聲音要停）
+4. 再點一支影片 → 等它開始播。
+5. 用主視窗的叉叉關主視窗 → 等 10 秒。（R2＋R6：主視窗不可回來，影片繼續播）
+6. 按播放器下方的「課架」叫回主視窗。
+7. 主視窗叉叉再關一次 → 等 10 秒 → 再叫回來。（R6：第二次也不能自己回來）
+8. 進全螢幕 → 看控制列有沒有影片標題和段落（R3，這步要 Fred 用眼睛看，回報有／沒有）→ 在全螢幕中直接關掉。（觀察用）
+9. 再開一支影片 → 按控制欄的 2× → 再按一次。（R4）
+10. 開系統播放器的「更多」→ 速度選 1.5× → 看控制欄的 2× 鈕有沒有變不亮。（R4，用眼睛看）
+11. 按下載 → 等下載完 → 看下載鈕的圖示（R5，用眼睛看）→ 按它刪除。
+12. 長按主視窗叉叉，選「關閉課架 App」→ 從主畫面再開一次。（看有沒有殘留的播放器視窗跑出來）
+- 自動檢查會看的（`check-vision-events.py`）：
+  - 第 3 步之後有 `close` 或 `modelStop`。
+  - 第 5、7 步之後 10 秒內沒有 `mainAppear`，沒有 `playerDecide openMain`。
+  - 第 9 步 `rate` 依序變成 2、1。
+  - 第 12 步重開後沒有 `playerAppear`（直到 Fred 再點影片）。
+  - 全程沒有 `dismissNoEffect`；有的話記下來給第二階段。
+  - 第 8 步全螢幕中關閉、第 5 步主視窗關閉期間，系統實際發了哪些通知，原樣列出給第二階段參考。
+
+### 第二階段（看完紀錄再寫）
+- 依紀錄決定：主視窗在背景時關播放器、全螢幕中關閉、最後一個視窗這三種情況要不要修、怎麼修。
+- 用到的系統通知順序以紀錄為準，寫進規格當前提，再送審。
 
 ## 第 5 版修正（12-14 實機回報）
 
