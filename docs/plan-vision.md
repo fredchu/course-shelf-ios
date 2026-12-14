@@ -117,6 +117,82 @@ Fred 在 Vision Pro 實機照人工驗收清單測過。結果：開片、控制
 - R3：系統控制列的文字不測（第 0 步發現影片載入後視窗內容被接管），文字規則由 `PlayerTitles` 單元測試涵蓋，顯示列人工驗收。
 - 回歸：第 4 版全部 9 個 visionOS 測試、2 個 iPhone 測試、ShelfCore 既有 25 個單元測試都要過。
 
+## 第 5 版補充：第 2 輪審查（pi，F10–F17）與 R5
+
+**這一節覆蓋上面 R1–R4 與測試裡對應的條目**；有衝突時以這一節為準。
+
+### 帳本生命週期（F10、F11、F12）
+- `SceneBook` 分三種狀態：
+  - `connectedPlayers: [sessionID: windowValue]`
+  - `disconnectedPlayers: [sessionID: (windowValue, generation)]`：已斷線、還沒被丟棄
+  - `mains: Set<sessionID>`
+  - 斷線時從 connected 移到 disconnected，**不刪**。`didDiscardSceneSessions` 才真的刪。同一個 sessionID 重新連線，就從 disconnected 移回 connected。
+- **登記條件**（F12）：`PlayerSceneReader`、`MainSceneReader` 寫入前，確認自己的 scene 在 `UIApplication.shared.connectedScenes` 裡，且 `activationState != .unattached`。不符合就不寫，所以已斷線的舊畫面不會把自己登記回去。
+- **只在真的有變動時**，才把 `sceneBookVersion` 加 1 並發布，避免 `updateUIView → 發布 → updateUIView` 一直循環。
+- **統一收斂函式** `hub.reconcileDisconnected()`：
+  - 條件全部成立才呼叫 `close()`：
+    1. `liveWindow != nil`。
+    2. `liveWindow` 在 disconnected 裡，且不在 connected 裡。
+    3. 登記時的 `generation == session.generation`（同一個播放世代）。
+    4. 目前不在系統全螢幕中。
+    5. 有任一 scene 在前景。
+  - 呼叫時機：
+    - 斷線通知處理完。
+    - 任一 scene 進前景：`UIScene.didActivateNotification`、`UIScene.willEnterForegroundNotification`。
+    - 全螢幕結束或取消進入全螢幕的回呼。
+- 上面 R1 的「斷線當下有其他前景 scene 才 `windowGone`」改成：斷線 → 帳本更新 → 呼叫 `reconcileDisconnected()`。
+- 這樣，主視窗在背景時關掉播放器（F10）：當下不關，主視窗回前景時收斂關閉。全螢幕中斷線（F11）：結束全螢幕時才收斂，而且會核對播放世代，不會關到新影片。
+- `didDiscardSceneSessions`：對丟棄的 session 查 disconnected 或 connected 拿到自己的視窗值，`windowGone(v, force: true)`，再從帳本刪除。
+- 上面 R1「全螢幕結束時若活視窗不在就 `close()`」那一條**刪除**，由 `reconcileDisconnected()` 取代。
+
+### R2 去留判斷做成純函式（F12、F15）
+- ShelfCore 新增 `WindowFate.decide(isLive:selfConnected:mainCount:hasConnectedLivePlayer:) -> .stay / .dismissSelf / .openMainThenWait / .doNothing`：
+  - 活視窗 → `.stay`
+  - 自己沒連線（幽靈）→ `.doNothing`
+  - `mainCount > 0` 或 `hasConnectedLivePlayer` → `.dismissSelf`
+  - 其他 → `.openMainThenWait`（F6b）
+- `PlayerWindowRoot.reconcileWindow()` 只呼叫它，再照結果行動。`selfConnected` 由自己的 sessionID 在不在 `connectedPlayers` 決定。
+
+### R3 metadata（F13、F16）
+- `applyExternalMetadata(to item: AVPlayerItem)`：明確傳入 item。`start()` 對剛建立的 item **無條件**套用一次（不管 `partIndex` 有沒有變），之後 tick／seek 才用 `player.currentItem`。
+- 所有段落更新共用 `syncPart(at time:)`：算段落 → 有變才更新 `partIndex` 並套 metadata。
+- 呼叫點：
+  - `tick()`。
+  - 自訂 `seek` 完成回呼。
+  - `start()` 的初始 seek 完成後，用實際 `currentTime` 再算一次。
+  - `AVPlayerItem.timeJumpedNotification`（綁目前 item、主執行緒、`guard !stopped`）。這條接住系統進度條的拖曳。
+
+### R4 速度（F14、F17）
+- **系統速度選單已經存在**：`PlayerScreen.swift:443`，0.75×～3× 共 8 個，iPhone 與 Vision Pro 共用。不改選項，所以舊的保存速度（例如 1.75×）都對得上。
+- visionOS 拿掉 `speedApplied` 那段初始化（`selectedSpeed` 本來就跟 `defaultRate` 自動同步），由 `start()` 還原保存速度到 `defaultRate`。
+- `PlayerModel.speed` 用 KVO 觀察 `defaultRate`，`options: [.initial, .new]`，所以新影片一開就有正確初值。
+- `toggleSpeed2x()`：`defaultRate == 2` 就設回 1，否則設 2。正在播（`rate > 0`）時同時設 `rate`；暫停、播完時只改 `defaultRate`，不自行開播。
+- 主視窗測試專用標籤 `test.rate`，內容「rate/defaultRate」，給測試讀實際速度。
+- `testSpeedToggle` 依初始狀態驗證：
+  1. 讀 `test.rate` 與按鈕選取狀態。
+  2. 按一次 → 選取狀態相反，`defaultRate` 變成 2（原本不是 2 時）或 1（原本是 2 時）。播放中時 `rate` 也一樣。
+  3. 再按一次 → 回到原狀。
+
+### R2 測試改寫（F15）
+- `UITEST_REOPEN_MAIN` 改成帶秒數，例如 `"3"`、`"12"`；舊值 `"1"` 不再用。現有的 `testMainWindowClosedPlayerSurvives` 改用 `"3"`。
+- `testStrayPlayerAfterMainClosed` 同時設 `UITEST_STRAY_AFTER_MAIN_CLOSE=1` 與 `UITEST_REOPEN_MAIN=12`：
+  1. 開片 → 關主視窗 → 前 8 秒主視窗不可出現。
+  2. 第 12 秒由測試開關叫回主視窗後，讀主視窗測試專用標籤 `test.strayLog`，必須記錄到 stray 有登記、有走 `.dismissSelf`、有斷線。
+  3. `test.sceneCount == 2`，也就是主視窗加原本的播放器，stray 已經不在。
+  4. 標題仍是原影片。
+- `PlayerHub` 內記 `strayLog`（測試用，`UITEST_HOOKS=1` 才記）。
+- 幽靈分支、F6b 分支：由 `WindowFate` 單元測試涵蓋。
+
+### R5 下載完成後，控制欄的下載鈕看不到圖示（12-14 Fred 補充回報）
+- **現象**：在影片頁下載完單集後，控制欄的下載鈕空白；按下去會問要不要刪除（這個行為正確）。
+- **原因**：visionOS 的按鈕預設有底色，這個 App 的主色是黃色，所以按鈕是黃底。已下載的打勾圖示用 `Theme.tint`（黃色），黃底黃圖就看不見。下載中的進度圈也是 `Theme.tint`，失敗的重試圖示是 `Theme.warn`，對比都不夠。
+- **修法**：visionOS 的 `downloadButton` 四種狀態，圖示與進度圈一律用 `Theme.ink`。下載中進度圈的底圈用 `Theme.ink.opacity(0.3)`。iPhone 不動。
+- **測試** `testDownloadShowsState`（visionOS）：
+  1. 開片 → 按下載鈕（`accessibilityLabel` 為「下載」）→ 確認。
+  2. 等按鈕標籤變成「已下載」（示範片很小）。
+  3. 按「已下載」→ 確認刪除 → 標籤回到「下載」，順便清掉下載，不影響其他測試。
+  4. 主 session 在已下載狀態截圖，親眼確認圖示看得見。
+
 ## 操作流程（做了什麼 → 應該看到什麼）
 
 ### F1 第一次打開
