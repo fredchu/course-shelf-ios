@@ -64,6 +64,14 @@ struct CourseShelfApp: App {
             PlayerWindowRoot(value: value)
         }
         .defaultSize(width: 1280, height: 720)
+        // 播放器視窗開在主視窗右邊，不要疊在主視窗前面擋住網頁和控制欄
+        .defaultWindowPlacement { _, context in
+            if let main = context.windows.first(where: { $0.id == "main" }) {
+                WindowPlacement(.trailing(main))
+            } else {
+                WindowPlacement()
+            }
+        }
         #else
         WindowGroup {
             if server.isEmpty {
@@ -76,8 +84,10 @@ struct CourseShelfApp: App {
     }
 }
 
-#if os(visionOS)
+// 自動操作測試的掛鉤開關：只有測試程式帶 UITEST_HOOKS=1 啟動時才會出現測試用按鈕
 private let uiTestHooks = ProcessInfo.processInfo.environment["UITEST_HOOKS"] == "1"
+
+#if os(visionOS)
 
 @MainActor final class PlayerHub: ObservableObject {
     static let shared = PlayerHub()
@@ -235,13 +245,20 @@ struct RootView: View {
             .ignoresSafeArea(edges: .bottom)
 
             VStack(spacing: 12) {
-                #if os(visionOS)
                 if uiTestHooks {
+                    #if os(visionOS)
                     Button { dismissWindow() } label: { floatingIcon("xmark") }
                         .accessibilityLabel("關閉主視窗")
                         .accessibilityIdentifier("test.dismissMainWindow")
+                    #endif
+                    ForEach(0..<2, id: \.self) { n in
+                        Button { NotificationCenter.default.post(name: ShelfWebView.uiTestClick, object: n) } label: {
+                            floatingIcon("\(n + 1).circle")
+                        }
+                        .accessibilityLabel("測試：點第 \(n + 1) 支影片")
+                        .accessibilityIdentifier("test.play.\(n)")
+                    }
                 }
-                #endif
                 if let courseID {
                     Button { showCourse = true } label: {
                         floatingIcon("square.and.arrow.down.on.square")

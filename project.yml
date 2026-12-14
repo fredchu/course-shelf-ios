@@ -34,3 +34,23 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_FILE: CourseShelf/Info.plist
+  CourseShelfUITests:
+    type: bundle.ui-testing
+    platform: auto
+    supportedDestinations: [iOS, visionOS]
+    sources: [CourseShelfUITests]
+    dependencies:
+      - target: CourseShelf
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1,7"
+        TEST_TARGET_NAME: CourseShelf
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  CourseShelf:
+    build:
+      targets:
+        CourseShelf: all
+    test:
+      targets:
+        - CourseShelfUITests

@@ -123,6 +123,7 @@
 - 測試掛鉤（只在啟動環境變數 `UITEST_HOOKS=1` 時出現，正式使用看不到）：
   - 播放器視窗 ornament 多一顆**看得見、至少 44×44pt** 的按鈕 `test.dismissPlayerWindow`，按了呼叫環境的 `dismissWindow()`（走真正的關窗流程）。
   - 主視窗右下多一顆按鈕 `test.dismissMainWindow`，按了呼叫環境的 `dismissWindow()`。
+  - 主視窗右下多兩顆按鈕 `test.play.0`、`test.play.1`：讓網頁自己點第 1、2 支不同的影片連結（`ShelfWebView.uiTestClick` 通知，iPhone 與 visionOS 都有）。
   - `UITEST_RESET_SERVER=1`（且 `UITEST_HOOKS=1`）時，`CourseShelfApp.init()` 清掉 `shelf.server`，給 F1 測試用。
 
 ## 自動操作測試（XCUITest）
@@ -130,7 +131,14 @@
 新增 UI 測試目標 `CourseShelfUITests`（`project.yml`：`type: bundle.ui-testing`、`platform: auto`、`supportedDestinations: [iOS, visionOS]`、`TARGETED_DEVICE_FAMILY: "1,7"`、`TEST_TARGET_NAME: CourseShelf`、`GENERATE_INFOPLIST_FILE: YES`、依賴 `CourseShelf`；另加 `schemes: CourseShelf` 定義 build 與 test，test 包含 `CourseShelfUITests`）。對本機示範課架 `http://127.0.0.1:8850`（範例課程：讀書會、講座、範例課程；`talk-opening`「範例講座：開場」有 3 個段落、字幕、3 筆備註）。
 
 - 伺服器用啟動參數設定：`["-shelf.server", "http://127.0.0.1:8850"]`，環境變數 `UITEST_HOOKS=1`。啟動後先等 `shelf.web` 出現。F1 另寫 `testFirstLaunchSetup`：帶 `UITEST_RESET_SERVER=1`、不帶伺服器參數，輸入網址按連線 → `shelf.web` 出現。
-- **第 0 步（實作者必做）**：先寫一個暫時測試印出 `app.debugDescription`，確認 WKWebView 裡影片連結的實際元素類型與標籤、播放器視窗在階層裡怎麼找、系統關窗鈕找不找得到。依結果決定查詢寫法，並在回報中附上關鍵片段。
+- **第 0 步結果（主 session 已在 visionOS 26.2 模擬器實測，12-14）**：
+  - **網頁連結點不到**：WKWebView 裡的連結找得到（例如 `Link` 標籤「繼續播放 20261001 範例講座：開場」），但 `isHittable` 一律 false，`tap()` 失敗，座標點擊沒效果。改用測試鈕 `test.play.0`、`test.play.1`（主視窗右下，`UITEST_HOOKS=1` 才出現）：按了讓網頁自己點「第 n 支不同的影片連結」，後面網頁換頁 → App 攔截 → 開播放器的路線跟真的點一樣。iPhone 模擬器若點得到網頁連結就直接點，點不到也用同一組測試鈕。
+  - **座標點擊在 visionOS 模擬器無效**；App 自己的 SwiftUI 按鈕用 `element.tap()` 正常。一律用 `tap()`。
+  - **`player.video` 看不到**：系統播放器在 visionOS 換成自己的介面，`pvc.view` 的識別碼不會出現。判斷「有幾支影片在播」改數系統播放鈕 `UIA.LinearMediaKit.PlaybackControls.toggle-playback` 的數量（應為 1 或 0）。iPhone 上仍用 `player.video`（第 0 步沒測 iPhone，寫測試時先確認）。
+  - **播放器視窗**：用 ornament 上的 `test.dismissPlayerWindow` 判斷存在與否（可行，已驗證）。系統視窗下方的關閉條在階層裡找不到 → 系統關閉鈕列人工驗收，自動測試用 `test.dismissPlayerWindow`。
+  - **視窗會疊在一起**：播放器視窗原本開在主視窗正前方，擋住主視窗，點主視窗的按鈕會點到播放器。已加 `.defaultWindowPlacement`：播放器開在主視窗右邊（`WindowPlacement(.trailing(main))`）。這也是產品行為（實機上不再擋住網頁與控制欄）。
+  - **測試程式不能截圖**（visionOS 的 `XCUIScreen` 不支援）：測試裡不要呼叫 `screenshot()`；截圖由主 session 在測試跑的時候用 `xcrun simctl io <裝置> screenshot` 從外面截。為了讓主 session 截得到，每個測試在關鍵狀態後 `sleep(2)`。
+  - 已驗證可行的流程：`test.play.0` → 播放器視窗出現、控制欄出現、`player.title` 正確 → 按 `player.close` → 播放器視窗、控制欄都消失、`shelf.web` 還在。
 - 網頁元素一律限定在 `shelf.web` 底下找，必要時捲動，等 `isHittable` 再點。
 - 判斷視窗：
   - 播放器視窗是否存在：看 `test.dismissPlayerWindow`（掛在播放器視窗根節點的 ornament，不受活視窗條件影響，視窗在它就在）的數量：開片、換片、立即重開後必須剛好 1；關閉後必須 0。只看 `player.video` 消失不夠（不是活視窗時內容會變黑，但視窗可能還在）。

@@ -44,6 +44,7 @@ private let interceptScript = """
 """
 
 struct ShelfWebView: UIViewRepresentable {
+    static let uiTestClick = Notification.Name("ShelfWebView.uiTestClick")
     let reloadToken: Int
     let onPlay: (PlayRequest) -> Void
     let onCourse: (String?) -> Void
@@ -101,6 +102,15 @@ struct ShelfWebView: UIViewRepresentable {
             self.onCourse = onCourse
             self.onSaved = onSaved
             self.onOffline = onOffline
+            super.init()
+            // 自動操作測試用：Vision Pro 模擬器的測試程式點不到網頁裡的連結，改由網頁自己點第 n 支不同的影片
+            if ProcessInfo.processInfo.environment["UITEST_HOOKS"] == "1" {
+                NotificationCenter.default.addObserver(forName: ShelfWebView.uiTestClick, object: nil, queue: .main) { [weak self] note in
+                    guard let n = note.object as? Int else { return }
+                    let js = "(function(){var seen=[],as=document.querySelectorAll('a[href*=\"/v/\"]');for(var i=0;i<as.length;i++){var h=as[i].getAttribute('href').split('?')[0];if(seen.indexOf(h)<0){seen.push(h);if(seen.length==\(n + 1)){as[i].click();return h}}}return null})()"
+                    MainActor.assumeIsolated { self?.webView?.evaluateJavaScript(js) }
+                }
+            }
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
