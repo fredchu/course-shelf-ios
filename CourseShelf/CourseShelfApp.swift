@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didDiscardSceneSessions sessions: Set<UISceneSession>) {
         EventLog.log("discardSessions", sessions.map { $0.persistentIdentifier.sessionTag }.joined(separator: ","))
         let hub = PlayerHub.shared
+        hub.mainSessions.subtract(sessions.map(\.persistentIdentifier))
         guard let id = hub.playerSessionID, sessions.contains(where: { $0.persistentIdentifier == id }) else { return }
         hub.windowGone(hub.liveWindow, force: true, reason: "discardSessions")
     }
@@ -53,6 +54,7 @@ struct CourseShelfApp: App {
             .background { SceneReader(role: "main", value: "main").allowsHitTesting(false) }
             .onAppear {
                 let hub = PlayerHub.shared
+                hub.reopenMainFor = nil
                 hub.mainEverAppeared = true
                 hub.mainWindowCount += 1
                 EventLog.log("mainAppear", "mainWindowCount=\(hub.mainWindowCount)")
@@ -117,6 +119,7 @@ private extension SceneRestorationBehavior {
 
 @MainActor final class PlayerHub: ObservableObject {
     static let shared = PlayerHub()
+    static let uiTestSystemClose = Notification.Name("PlayerHub.uiTestSystemClose")
     static let uiTestDismissPlayer = Notification.Name("PlayerHub.uiTestDismissPlayer")
 
     struct Session {
@@ -141,6 +144,13 @@ private extension SceneRestorationBehavior {
     @Published var nextMark = 1
     #endif
     var playerSessionID: String?
+    var reopenMainFor: String?
+    private(set) var lastCloseReason = "none"
+    var mainMissing: Bool {
+        mainWindowCount == 0 || !UIApplication.shared.connectedScenes.contains {
+            mainSessions.contains($0.session.persistentIdentifier)
+        }
+    }
     // 主視窗的 scene；判斷「播放器斷線時主視窗還在前景」用，不能拿系統全螢幕自己開的 scene 來算
     var mainSessions = Set<String>()
 
@@ -174,7 +184,8 @@ private extension SceneRestorationBehavior {
             return "\(scene.session.persistentIdentifier.sessionTag):\(state)"
         }.sorted().joined(separator: ",")
         let name = scene.session.configuration.name ?? ""
-        let role = id == playerSessionID ? "player" : (["main", "player"].contains(name) ? name : "?")
+        let role = mainSessions.contains(id) ? "main" :
+            (id == playerSessionID ? "player" : (["main", "player"].contains(name) ? name : "?"))
         EventLog.log(event, "session=\(id.sessionTag) role=\(role) scenes=[\(states)]")
         if event == "sceneDisconnect" { mainSessions.remove(id) }
         // Vision Pro 的影片一載入系統就報「進入全螢幕」且不再報結束，force: false 會永遠被全螢幕保護擋掉（12-14 紀錄）。
@@ -189,6 +200,7 @@ private extension SceneRestorationBehavior {
     private var generation = 0
 
     func play(_ req: PlayRequest) -> String {
+        reopenMainFor = nil
         let target = liveWindow ?? UUID().uuidString
         defer { EventLog.log("play", "video=\(req.id) window=\(target.prefix(6)) generation=\(generation)") }
         if liveWindow == nil { liveWindow = target }
@@ -203,9 +215,11 @@ private extension SceneRestorationBehavior {
     }
 
     func close(reason: String) {
+        reopenMainFor = reason == "fullScreenX" && mainMissing ? liveWindow : nil
         guard session != nil || liveWindow != nil else { return }
         EventLog.log("close", "reason=\(reason)")
         session?.stop()
+        if uiTestHooks { lastCloseReason = reason }
         session = nil
         liveWindow = nil
         playerSessionID = nil
@@ -236,6 +250,7 @@ private struct MarkButton: View {
 private final class WindowBinding {
     var id: String?
     var visible = false
+    var requestedMain = false
     var rescue: Task<Void, Never>?
 }
 
@@ -298,6 +313,14 @@ private struct PlayerWindowRoot: View {
             try? await Task.sleep(for: .seconds(seconds))
             if !Task.isCancelled, hub.mainWindowCount == 0 { openWindow(id: "main", value: "main") }
         }
+        .task(id: hub.mainWindowCount) {
+            guard uiTestHooks, hub.mainWindowCount == 0, hub.isLive(value),
+                  let seconds = Int(ProcessInfo.processInfo.environment["UITEST_SYSTEM_CLOSE_AFTER_MAIN_CLOSE"] ?? ""),
+                  seconds > 0 else { return }
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, hub.mainWindowCount == 0, hub.isLive(value) else { return }
+            NotificationCenter.default.post(name: PlayerHub.uiTestSystemClose, object: nil)
+        }
         // 測試用：主視窗關掉 1 秒後開一個不是活視窗的播放器視窗，模擬實機殘留的舊視窗（規格 R2）
         .task(id: hub.mainWindowCount) {
             guard uiTestHooks, ProcessInfo.processInfo.environment["UITEST_STRAY_AFTER_MAIN_CLOSE"] == "1",
@@ -335,6 +358,14 @@ private struct PlayerWindowRoot: View {
     }
 
     private func reconcileWindow() {
+        // 只有按叉叉的視窗負責叫回主視窗；等 mainAppear 後才關自己。
+        if let value, !hub.isLive(value), value == hub.reopenMainFor, hub.mainMissing {
+            guard !binding.requestedMain else { return }
+            binding.requestedMain = true
+            EventLog.log("playerDecide", "reopenMain \(info)")
+            openWindow(id: "main", value: "main")
+            return
+        }
         if hub.isLive(value) {
             EventLog.log("playerDecide", "stay \(info)")
         } else if hub.mainWindowCount > 0 || hub.mainEverAppeared {
@@ -400,9 +431,20 @@ struct RootView: View {
             VStack(spacing: 12) {
                 if uiTestHooks {
                     #if os(visionOS)
-                    Button { dismissWindow() } label: { floatingIcon("xmark") }
-                        .accessibilityLabel("關閉主視窗")
-                        .accessibilityIdentifier("test.dismissMainWindow")
+                    HStack {
+                        Button { NotificationCenter.default.post(name: PlayerHub.uiTestSystemClose, object: nil) } label: {
+                            floatingIcon("xmark.circle")
+                        }
+                        .accessibilityLabel("模擬全螢幕叉叉")
+                        .accessibilityIdentifier("test.systemClose")
+                        Button { dismissWindow() } label: { floatingIcon("xmark") }
+                            .accessibilityLabel("關閉主視窗")
+                            .accessibilityIdentifier("test.dismissMainWindow")
+                    }
+                    .background {
+                        Text(verbatim: hub.lastCloseReason).foregroundStyle(.clear)
+                            .accessibilityIdentifier("test.lastCloseReason")
+                    }
                     Button { NotificationCenter.default.post(name: PlayerHub.uiTestDismissPlayer, object: nil) } label: {
                         floatingIcon("rectangle.badge.xmark")
                     }

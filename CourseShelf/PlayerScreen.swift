@@ -586,6 +586,13 @@ struct PlayerView: UIViewControllerRepresentable {
         private var bag = Set<AnyCancellable>()
 
         @MainActor func watch(_ model: PlayerModel) {
+            #if os(visionOS)
+            if ProcessInfo.processInfo.environment["UITEST_HOOKS"] == "1" {
+                NotificationCenter.default.publisher(for: PlayerHub.uiTestSystemClose)
+                    .sink { [weak self] _ in self?.finishFullScreenEnd(cancelled: false) }
+                    .store(in: &bag)
+            }
+            #endif
             model.$subtitle.receive(on: DispatchQueue.main).sink { [weak self] text in
                 self?.label?.text = text.map { " \($0) " }
                 self?.label?.isHidden = text == nil
@@ -707,10 +714,21 @@ struct PlayerView: UIViewControllerRepresentable {
             for g in fullScreenGestures { g.view?.removeGestureRecognizer(g) }
             fullScreenGestures = []
             coordinator.animate(alongsideTransition: nil) { context in
+                #if os(visionOS)
+                EventLog.log("fullScreenEndDone", "cancelled=\(context.isCancelled)")
+                self.finishFullScreenEnd(cancelled: context.isCancelled)
+                #endif
                 DebugLog.log("全螢幕 結束完成 cancelled=\(context.isCancelled)")
                 if !context.isCancelled { self.model?.nativeFullScreen = false }
             }
         }
+
+        #if os(visionOS)
+        @MainActor func finishFullScreenEnd(cancelled: Bool) {
+            guard !cancelled, let model = self.model, PlayerHub.shared.session?.model === model else { return }
+            PlayerHub.shared.close(reason: "fullScreenX")
+        }
+        #endif
 
         func attach(_ pvc: AVPlayerViewController, label: UILabel, player: AVPlayer) {
             self.pvc = pvc

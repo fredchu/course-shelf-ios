@@ -35,6 +35,33 @@ final class VisionFlowTests: ShelfUITestCase {
         checkClosed()
     }
 
+    private func checkSystemClose() {
+        checkClosed()
+        let reason = app.staticTexts["test.lastCloseReason"]
+        XCTAssertTrue(reason.exists)
+        XCTAssertEqual(reason.label, "fullScreenX")
+    }
+
+    func testSystemCloseStopsPlayer() {
+        openVideo()
+        app.buttons["test.systemClose"].tap()
+        checkSystemClose()
+    }
+
+    func testSystemCloseWithMainClosedReopensMain() {
+        app.launchEnvironment["UITEST_SYSTEM_CLOSE_AFTER_MAIN_CLOSE"] = "6"
+        openVideo()
+        closeButton.tap()
+        checkClosed()
+        playVideo(0)
+        waitUntil(20, "第二次開片失敗") { playerWindowCount == 1 && controls.exists && videoCount == 1 }
+        app.buttons["test.dismissMainWindow"].tap()
+        waitUntil(5, "主視窗沒關閉") { webCount == 0 && !controls.exists }
+        XCTAssertEqual(videoCount, 1)
+        waitUntil(25, "系統關閉後主視窗沒有回來") { webCount == 1 }
+        checkSystemClose()
+    }
+
     func testCloseFromPlayerWindow() {
         openVideo()
         app.buttons["test.dismissPlayerWindow"].tap()
