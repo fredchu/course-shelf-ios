@@ -116,6 +116,17 @@ final class VisionFlowTests: ShelfUITestCase {
         XCTAssertEqual(videoCount, 1, "影片不見了")
     }
 
+    // 規格 R2：主視窗關掉後出現一個不是活視窗的播放器視窗（模擬實機殘留），主視窗不可被它叫回來
+    func testStrayPlayerAfterMainClosed() {
+        app.launchEnvironment["UITEST_STRAY_AFTER_MAIN_CLOSE"] = "1"
+        openVideo()
+        app.buttons["test.dismissMainWindow"].tap()
+        waitUntil(5, "主視窗沒關閉") { webCount == 0 }
+        sleep(8)
+        XCTAssertEqual(webCount, 0, "殘留的播放器視窗把主視窗叫回來了")
+        XCTAssertEqual(videoCount, 1, "影片不見了")
+    }
+
     func testOpenMainWhileMainOpen() {
         openVideo()
         openMainButton.tap()

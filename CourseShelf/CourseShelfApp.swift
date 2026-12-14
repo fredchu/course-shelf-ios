@@ -191,6 +191,13 @@ private struct PlayerWindowRoot: View {
             try? await Task.sleep(for: .seconds(3))
             if !Task.isCancelled, hub.mainWindowCount == 0 { openWindow(id: "main", value: "main") }
         }
+        // 測試用：主視窗關掉 1 秒後開一個不是活視窗的播放器視窗，模擬實機殘留的舊視窗（規格 R2）
+        .task(id: hub.mainWindowCount) {
+            guard uiTestHooks, ProcessInfo.processInfo.environment["UITEST_STRAY_AFTER_MAIN_CLOSE"] == "1",
+                  hub.mainWindowCount == 0, hub.isLive(value) else { return }
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled, hub.mainWindowCount == 0 { openWindow(id: "player", value: UUID().uuidString) }
+        }
         .ornament(attachmentAnchor: .scene(.bottom)) {
             Button("課架") { openWindow(id: "main", value: "main") }
                 .accessibilityIdentifier("player.openMain")
