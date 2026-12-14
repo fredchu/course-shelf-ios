@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "ShelfCore",
-    platforms: [.iOS(.v17), .macOS(.v14)],
+    platforms: [.iOS(.v17), .macOS(.v14), .visionOS(.v1)],
     products: [.library(name: "ShelfCore", targets: ["ShelfCore"])],
     targets: [
         .target(name: "ShelfCore"),

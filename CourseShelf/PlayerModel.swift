@@ -11,6 +11,8 @@ final class PlayerModel: ObservableObject {
     @Published var detail: VideoDetail?
     @Published var error: String?
     @Published var subtitle: String?
+    // Vision Pro：字幕已做成影片的字幕軌、由系統播放器畫，App 自己就不再畫
+    @Published var nativeSubtitles = false
     @Published var partIndex: Int?
     @Published var boosting = false
     @Published var nativeFullScreen = false
@@ -83,7 +85,15 @@ final class PlayerModel: ObservableObject {
             let url = downloads.localVideo(videoID) ?? Shelf.media(d.id, d.has_small ? "small" : "video")
             // 鎖定、切到別的 App 時影片照樣播（Info.plist 已開背景聲音）
             player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
+            #if os(visionOS)
+            await loadCues(d)
+            let (item, native) = await SubtitleTrack.item(url: url, cues: cues.all)
+            guard !stopped else { return }
+            nativeSubtitles = native
+            player.replaceCurrentItem(with: item)
+            #else
             player.replaceCurrentItem(with: AVPlayerItem(url: url))
+            #endif
             let saved = UserDefaults.standard.double(forKey: rateKey)
             if saved > 0 { player.defaultRate = Float(saved) }
             let target = startAt ?? ProgressRules.resumeTarget(position: resumeAt, duration: d.length > 0 ? d.length : .infinity)
@@ -96,13 +106,19 @@ final class PlayerModel: ObservableObject {
             ready = true
             try? AVAudioSession.sharedInstance().setActive(true)
             player.play()
-            if let text = downloads.localSubtitles(videoID) {
-                cues = CueIndex(Subtitles.parse(text))
-            } else if d.has_sub, let list = try? await ShelfAPI.subtitles(d.id) {
-                cues = CueIndex(list)
-            }
+            #if !os(visionOS)
+            await loadCues(d)
+            #endif
         } catch {
             self.error = String(localized: "載入失敗：\(error.localizedDescription)")
+        }
+    }
+
+    private func loadCues(_ d: VideoDetail) async {
+        if let text = DownloadCenter.shared.localSubtitles(videoID) {
+            cues = CueIndex(Subtitles.parse(text))
+        } else if d.has_sub, let list = try? await ShelfAPI.subtitles(d.id) {
+            cues = CueIndex(list)
         }
     }
 

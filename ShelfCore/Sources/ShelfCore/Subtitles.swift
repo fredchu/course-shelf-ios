@@ -58,6 +58,7 @@ public enum Subtitles {
 public struct CueIndex: Sendable {
     private let cues: [Cue]
     private let latestEnds: [Double]
+    public var all: [Cue] { cues }
 
     public init(_ cues: [Cue]) {
         self.cues = cues.sorted { $0.start < $1.start }

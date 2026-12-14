@@ -50,6 +50,33 @@ struct PlayerScreen: View {
                 .aspectRatio(16 / 9, contentMode: .fit)
                 .frame(maxWidth: .infinity, maxHeight: landscape ? .infinity : nil)
                 .background(landscape ? Color.black : Theme.screen)
+            #if os(visionOS)
+                // Vision Pro 的系統播放器不畫 contentOverlayView，字幕、2×、段落標示改由這裡畫
+                .overlay(alignment: .bottom) {
+                    if !model.nativeSubtitles, let text = model.subtitle {
+                        Text(text)
+                            .font(.title3)
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
+                            .padding(.horizontal, 24)
+                            .padding(.bottom, 64)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .overlay(alignment: .top) {
+                    if model.boosting {
+                        Text(" 2× ▶▶ ")
+                            .font(Theme.numeric(17, bold: true))
+                            .foregroundStyle(Theme.manilaInk)
+                            .background(Theme.manilaLit, in: RoundedRectangle(cornerRadius: 4))
+                            .padding(.top, 16)
+                            .allowsHitTesting(false)
+                    }
+                }
+            #endif
 
             if !landscape {
                 HStack(spacing: 12) {
@@ -389,7 +416,12 @@ struct PlayerView: UIViewControllerRepresentable {
         label.adjustsFontForContentSizeCategory = true
         label.backgroundColor = UIColor.black.withAlphaComponent(0.55)
         label.translatesAutoresizingMaskIntoConstraints = false
-        if let overlay = pvc.contentOverlayView {
+        #if os(visionOS)
+        let host: UIView? = nil  // Vision Pro 字幕走影片的字幕軌，這層時有時無會變兩個字幕（12-14 實機）
+        #else
+        let host = pvc.contentOverlayView
+        #endif
+        if let overlay = host {
             overlay.addSubview(label)
             NSLayoutConstraint.activate([
                 label.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
