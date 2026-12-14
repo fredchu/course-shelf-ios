@@ -40,7 +40,7 @@ struct PlayerScreen: View {
                 HStack {
                     Button {
                         #if os(visionOS)
-                        PlayerHub.shared.close()  // 主視窗收到通知會一起關掉播放器視窗
+                        PlayerHub.shared.close()
                         #else
                         dismiss()
                         #endif
@@ -51,8 +51,10 @@ struct PlayerScreen: View {
                             .frame(width: 44, height: 44).contentShape(Rectangle())
                     }
                     .accessibilityLabel("關閉")
+                    .accessibilityIdentifier("player.close")
                     VStack(alignment: .leading, spacing: 2) {
                         Text(model.detail?.title ?? String(localized: "載入中…")).font(Theme.display(20, relativeTo: .title3)).foregroundStyle(Theme.ink).lineLimit(1)
+                            .accessibilityIdentifier("player.title")
                         Text(model.detail?.course_title ?? "").font(.footnote).foregroundStyle(Theme.inkSoft).lineLimit(1)
                     }
                     Spacer()
@@ -68,7 +70,14 @@ struct PlayerScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: landscape || role == .video ? .infinity : nil)
                 .background(landscape || role == .video ? Color.black : Theme.screen)
             #if os(visionOS)
-                // Vision Pro 的系統播放器不畫 contentOverlayView，字幕、2×、段落標示改由這裡畫
+                .overlay {
+                    if let error = model.error {
+                        Text(error).foregroundStyle(.white).padding()
+                            .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 12))
+                            .allowsHitTesting(false)
+                    }
+                }
+                // 系統播放器不畫 contentOverlayView，字幕軌不可用時才另畫字幕。
                 .overlay(alignment: .bottom) {
                     if !model.nativeSubtitles, let text = model.subtitle {
                         Text(text)
@@ -105,6 +114,7 @@ struct PlayerScreen: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(PrimaryButtonStyle())
+                    .accessibilityIdentifier("player.bookmark")
                     .disabled(notesStore == nil)
 
                     Button {
@@ -115,6 +125,7 @@ struct PlayerScreen: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(GhostButtonStyle(color: Theme.manilaInk))
+                    .accessibilityIdentifier("player.note")
                     .disabled(notesStore == nil)
                 }
                 .padding(12)
@@ -148,6 +159,7 @@ struct PlayerScreen: View {
                         Text("備註（0）").tag(PlayerTab.notes)
                     }
                     .pickerStyle(.segmented)
+                    .accessibilityIdentifier("player.tabs")
                     .labelsHidden()
                     .padding(.horizontal)
                     .padding(.bottom, 8)
@@ -174,6 +186,7 @@ struct PlayerScreen: View {
                     Button { undoBookmark(note) } label: {
                         Text("復原").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
+                    .accessibilityIdentifier("player.bookmark.undo")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Theme.manilaLit)
                 }
@@ -184,15 +197,15 @@ struct PlayerScreen: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .background(landscape ? Color.black : Theme.ground)
+        .background(landscape || role == .video ? Color.black : Theme.ground)
         .tint(Theme.tint)
         .ignoresSafeArea(edges: landscape ? .all : [])
         .statusBarHidden(landscape)
         .persistentSystemOverlays(landscape ? .hidden : .automatic)
-        .task { await model.start() }
+        .task { if role == .all { await model.start() } }
         .onChange(of: verticalSizeClass) { _, size in DebugLog.log("尺寸 compact=\(size == .compact) 版面打橫=\(landscape)") }
         .task(id: model.detail?.id) {
-            guard let detail = model.detail else { return }
+            guard role != .video, let detail = model.detail else { return }
             if notesStore?.video.id != detail.id {
                 let store = NotesStore(video: detail)
                 notesStore = store
@@ -202,10 +215,10 @@ struct PlayerScreen: View {
         // 播放器自己的全螢幕會把這頁蓋住、SwiftUI 也會通知「消失」：那不是關閉，不能停掉影片（12-14 實機紀錄）
         .onDisappear {
             DebugLog.log("播放頁消失 全螢幕中=\(model.nativeFullScreen)")
-            // 拆成兩個視窗時，影片何時停由 PlayerHub 決定
-            guard role == .all, !model.nativeFullScreen else { return }
             toastTask?.cancel()
             toastTask = nil
+            // 拆成兩個視窗時，影片何時停由 PlayerHub 決定
+            guard role == .all, !model.nativeFullScreen else { return }
             model.stop()
         }
         .sheet(item: $editorMode) { mode in
@@ -351,6 +364,7 @@ private struct PlayerLowerTabs: View {
             Text("備註（\(store.notes.count)）").tag(PlayerTab.notes)
         }
         .pickerStyle(.segmented)
+        .accessibilityIdentifier("player.tabs")
         .labelsHidden()
         .padding(.horizontal)
         .padding(.bottom, 8)
@@ -393,6 +407,8 @@ struct PartsList: View {
                             .foregroundStyle(index == current ? Theme.violet : Theme.ink)
                     }
                 }
+                .accessibilityIdentifier("part.row.\(index)")
+                .accessibilityAddTraits(index == current ? .isSelected : [])
                 .listRowBackground(index == current ? Theme.manilaDeep : (panel ? Color.clear : Theme.paper))
                 .listRowSeparatorTint(Theme.line)
                 .id(index)
@@ -483,6 +499,7 @@ struct PlayerView: UIViewControllerRepresentable {
                 partLabel.topAnchor.constraint(equalTo: overlay.topAnchor, constant: 12),
             ])
         }
+        pvc.view.accessibilityIdentifier = "player.video"
         context.coordinator.gestures().forEach(pvc.view.addGestureRecognizer)
         context.coordinator.partLabel = partLabel
         context.coordinator.badge = badge

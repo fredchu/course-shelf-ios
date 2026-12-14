@@ -60,6 +60,7 @@ struct ShelfWebView: UIViewRepresentable {
         config.userContentController.add(context.coordinator, name: "play")
         config.userContentController.add(context.coordinator, name: "route")
         let view = WKWebView(frame: .zero, configuration: config)
+        view.accessibilityIdentifier = "shelf.web"
         view.navigationDelegate = context.coordinator
         view.allowsBackForwardNavigationGestures = true
         view.scrollView.refreshControl = UIRefreshControl()

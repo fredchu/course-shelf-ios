@@ -2,6 +2,14 @@ import AVFoundation
 import SwiftUI
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
+    #if os(visionOS)
+    func application(_ application: UIApplication, didDiscardSceneSessions sessions: Set<UISceneSession>) {
+        let hub = PlayerHub.shared
+        guard let id = hub.playerSessionID, sessions.contains(where: { $0.persistentIdentifier == id }) else { return }
+        hub.windowGone(hub.liveWindow, force: true)
+    }
+    #endif
+
     // 背景下載全部完成時系統叫醒 App，把完成通知交給下載中心
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
                      completionHandler: @escaping () -> Void) {
@@ -14,13 +22,49 @@ struct CourseShelfApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @AppStorage("shelf.server") private var server = ""
 
+    #if os(visionOS)
+    @Environment(\.scenePhase) private var scenePhase
+    #endif
+
     init() {
+        #if os(visionOS)
+        if uiTestHooks, ProcessInfo.processInfo.environment["UITEST_RESET_SERVER"] == "1" {
+            UserDefaults.standard.removeObject(forKey: "shelf.server")
+        }
+        #endif
         _ = DownloadCenter.shared
         // 鎖定、切到別的 App 時聲音繼續播
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
     }
 
     var body: some Scene {
+        #if os(visionOS)
+        WindowGroup(id: "main", for: String.self) { _ in
+            ZStack {
+                if server.isEmpty {
+                    ServerSetupView { _ in }.frame(minWidth: 900)
+                } else {
+                    RootView().id(server).frame(minWidth: 900, minHeight: 500)
+                }
+            }
+            .onAppear { PlayerHub.shared.mainWindowCount += 1 }
+            .onDisappear { PlayerHub.shared.mainWindowCount -= 1 }
+        } defaultValue: { "main" }
+        .defaultSize(width: 1280, height: 800)
+        .windowResizability(.contentMinSize)
+        .onChange(of: server) { _, _ in PlayerHub.shared.close() }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase == .active {
+                ProgressSync.flush()
+                NotesSync.flush()
+            }
+        }
+
+        WindowGroup(id: "player", for: String.self) { $value in
+            PlayerWindowRoot(value: value)
+        }
+        .defaultSize(width: 1280, height: 720)
+        #else
         WindowGroup {
             if server.isEmpty {
                 ServerSetupView { _ in }
@@ -28,54 +72,130 @@ struct CourseShelfApp: App {
                 RootView().id(server)
             }
         }
-        #if os(visionOS)
-        // Vision Pro：播放器單獨一個視窗，可以跟課架網頁並排
-        WindowGroup(id: PlayerWindow.id, for: String.self) { _ in
-            PlayerWindow()
-        }
-        .defaultSize(width: 1280, height: 720)
         #endif
     }
 }
 
 #if os(visionOS)
-// Vision Pro：影片在獨立的播放器視窗，標題、書籤、備註、段落留在主視窗，兩邊共用這裡的同一個 PlayerModel。
-// 播放器視窗永遠只有一個：開視窗都用同一個值，系統會把已開著的那個叫到前面；換片就換這裡的 model
+private let uiTestHooks = ProcessInfo.processInfo.environment["UITEST_HOOKS"] == "1"
+
 @MainActor final class PlayerHub: ObservableObject {
     static let shared = PlayerHub()
-    @Published private(set) var model: PlayerModel?
-    @Published private(set) var request: PlayRequest?
-    static let closed = Notification.Name("PlayerHub.closed")
 
-    func play(_ req: PlayRequest) {
-        model?.stop()
-        request = req
-        model = PlayerModel(videoID: req.id, startAt: req.at)
+    struct Session {
+        let generation: Int
+        let videoID: String
+        let model: PlayerModel
+        let startTask: Task<Void, Never>
+
+        @MainActor func stop() {
+            startTask.cancel()
+            model.stop()
+        }
+    }
+
+    @Published private(set) var session: Session?
+    @Published private(set) var liveWindow: String?
+    @Published private(set) var closedCount = 0
+    @Published var mainWindowCount = 0
+    var playerSessionID: String?
+    private var generation = 0
+
+    func play(_ req: PlayRequest) -> String {
+        let target = liveWindow ?? UUID().uuidString
+        if liveWindow == nil { liveWindow = target }
+        if session?.videoID == req.id, session?.model.error == nil { return target }
+
+        session?.stop()
+        generation += 1
+        let model = PlayerModel(videoID: req.id, startAt: req.at)
+        session = Session(generation: generation, videoID: req.id, model: model,
+                          startTask: Task { await model.start() })
+        return target
     }
 
     func close() {
-        guard let model else { return }
-        model.stop()
-        self.model = nil
-        request = nil
-        NotificationCenter.default.post(name: PlayerHub.closed, object: nil)
+        guard session != nil || liveWindow != nil else { return }
+        session?.stop()
+        session = nil
+        liveWindow = nil
+        playerSessionID = nil
+        closedCount += 1
+    }
+
+    func isLive(_ value: String?) -> Bool { value != nil && value == liveWindow }
+
+    func windowGone(_ value: String?, force: Bool) {
+        guard isLive(value), force || session?.model.nativeFullScreen != true else { return }
+        close()
     }
 }
 
-struct PlayerWindow: View {
-    static let id = "player"
-    static let value = "main"
+// 只追蹤播放器所屬的 scene；進背景斷線並不代表使用者關窗。
+private struct PlayerSceneReader: UIViewRepresentable {
+    let value: String?
+
+    final class Reader: UIView {
+        var value: String?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            recordSession()
+        }
+
+        func recordSession() {
+            guard PlayerHub.shared.isLive(value), let scene = window?.windowScene else { return }
+            PlayerHub.shared.playerSessionID = scene.session.persistentIdentifier
+        }
+    }
+
+    func makeUIView(context: Context) -> Reader { Reader() }
+    func updateUIView(_ view: Reader, context: Context) {
+        view.value = value
+        view.recordSession()
+    }
+}
+
+private struct PlayerWindowRoot: View {
+    let value: String?
     @ObservedObject private var hub = PlayerHub.shared
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
 
     var body: some View {
-        Group {
-            if let model = hub.model, let req = hub.request {
-                PlayerScreen(model: model, role: .video).id(req)
-            } else {
-                Color.black
+        ZStack {
+            Color.black
+            if hub.isLive(value), let s = hub.session {
+                PlayerScreen(model: s.model, role: .video).id(s.generation)
             }
         }
-        .onDisappear { hub.close() }  // 按視窗下方的關閉鈕：影片也停
+        .background { PlayerSceneReader(value: value).allowsHitTesting(false) }
+        .ornament(attachmentAnchor: .scene(.bottom)) {
+            HStack {
+                Button("課架") { openWindow(id: "main", value: "main") }
+                    .accessibilityIdentifier("player.openMain")
+                if uiTestHooks {
+                    Button { dismissWindow() } label: {
+                        Text("關閉播放器").frame(minWidth: 44, minHeight: 44)
+                    }
+                    .accessibilityIdentifier("test.dismissPlayerWindow")
+                }
+            }
+            .padding(8)
+            .glassBackgroundEffect()
+        }
+        .onAppear { reconcileWindow() }
+        .onChange(of: hub.liveWindow) { _, _ in reconcileWindow() }
+        .onChange(of: hub.mainWindowCount) { _, _ in reconcileWindow() }
+        .onDisappear { hub.windowGone(value, force: false) }
+    }
+
+    private func reconcileWindow() {
+        guard !hub.isLive(value) else { return }
+        if hub.mainWindowCount > 0 {
+            dismissWindow()
+        } else {
+            openWindow(id: "main", value: "main")
+        }
     }
 }
 #endif
@@ -86,7 +206,9 @@ struct PlayRequest: Identifiable, Hashable {
 }
 
 struct RootView: View {
+    #if !os(visionOS)
     @Environment(\.scenePhase) private var scenePhase
+    #endif
     @State private var request: PlayRequest?
     @State private var reloadToken = 0
     @State private var courseID: String?
@@ -98,9 +220,10 @@ struct RootView: View {
     @ObservedObject private var hub = PlayerHub.shared
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
+    @State private var handledCloseCount = PlayerHub.shared.closedCount
     #endif
 
-    var body: some View {
+    private var shelf: some View {
         ZStack(alignment: .bottomTrailing) {
             ShelfWebView(
                 reloadToken: reloadToken,
@@ -112,6 +235,13 @@ struct RootView: View {
             .ignoresSafeArea(edges: .bottom)
 
             VStack(spacing: 12) {
+                #if os(visionOS)
+                if uiTestHooks {
+                    Button { dismissWindow() } label: { floatingIcon("xmark") }
+                        .accessibilityLabel("關閉主視窗")
+                        .accessibilityIdentifier("test.dismissMainWindow")
+                }
+                #endif
                 if let courseID {
                     Button { showCourse = true } label: {
                         floatingIcon("square.and.arrow.down.on.square")
@@ -128,6 +258,35 @@ struct RootView: View {
             .padding(.trailing, 20)
             .padding(.bottom, 20)
         }
+    }
+
+    private var layout: some View {
+        #if os(visionOS)
+        HStack(spacing: 0) {
+            shelf
+            if let s = hub.session {
+                PlayerScreen(model: s.model, role: .controls)
+                    .id(s.generation)
+                    .frame(width: 420)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("player.controls")
+            }
+        }
+        .tint(Theme.tint)
+        .onChange(of: request) { _, req in
+            guard let req else { return }
+            request = nil
+            openWindow(id: "player", value: hub.play(req))
+        }
+        .task(id: hub.closedCount) { [count = hub.closedCount] in
+            guard count != handledCloseCount else { return }
+            do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+            handledCloseCount = count
+            guard !Task.isCancelled, hub.session == nil else { return }
+            reloadToken += 1
+        }
+        #else
+        shelf
         .tint(Theme.tint)
         .onAppear {
             ProgressSync.flush()
@@ -139,6 +298,11 @@ struct RootView: View {
                 NotesSync.flush()
             }
         }
+        #endif
+    }
+
+    var body: some View {
+        layout
         .sheet(isPresented: $showOffline, onDismiss: {
             if let id = pendingOfflineID {
                 pendingOfflineID = nil
@@ -150,24 +314,7 @@ struct RootView: View {
                 showOffline = false
             }
         }
-        #if os(visionOS)
-        .onChange(of: request) { _, req in
-            guard let req else { return }
-            request = nil
-            hub.play(req)
-            openWindow(id: PlayerWindow.id, value: PlayerWindow.value)
-        }
-        .overlay {
-            if let model = hub.model, let req = hub.request {
-                PlayerScreen(model: model, role: .controls).id(req)
-                    .background(Theme.ground)
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: PlayerHub.closed)) { _ in
-            dismissWindow(id: PlayerWindow.id, value: PlayerWindow.value)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { reloadToken += 1 }
-        }
-        #else
+        #if !os(visionOS)
         // 關掉播放畫面時最後一筆進度還在送，等一下再重新整理網頁，首頁才看得到新進度
         .fullScreenCover(item: $request, onDismiss: {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {

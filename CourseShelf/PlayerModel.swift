@@ -54,9 +54,19 @@ final class PlayerModel: ObservableObject {
     // 退出播放器自己的全螢幕時畫面重新出現、.task 會再跑一次：只開一次
     private var started = false
 
+    private var canContinueStart: Bool {
+        guard !stopped else { return false }
+        #if os(visionOS)
+        return !Task.isCancelled
+        #else
+        // iPhone 進系統全螢幕時 SwiftUI 會取消 .task，但播放仍要繼續。
+        return true
+        #endif
+    }
+
     func start() async {
         DebugLog.log("開啟影片 \(videoID) 已開過=\(started)")
-        guard !started else { return }
+        guard !started, canContinueStart else { return }
         started = true
         do {
             ProgressSync.flush()
@@ -66,11 +76,12 @@ final class PlayerModel: ObservableObject {
             let timeout: TimeInterval? = downloads.localVideo(videoID) != nil && downloads.localDetail(videoID) != nil ? 4 : nil
             var fromNetwork = true
             do { d = try await ShelfAPI.video(videoID, timeout: timeout) } catch {
+                guard canContinueStart else { return }
                 fromNetwork = false
                 guard let saved = downloads.localDetail(videoID) else { throw error }
                 d = saved
             }
-            guard !stopped else { return }
+            guard canContinueStart else { return }
             detail = d
             // 這台離線看過、還沒送上去的進度比後台新，就從這台的位置接著播
             var resumeAt = d.position
@@ -87,8 +98,9 @@ final class PlayerModel: ObservableObject {
             player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
             #if os(visionOS)
             await loadCues(d)
+            guard canContinueStart else { return }
             let (item, native) = await SubtitleTrack.item(url: url, cues: cues.all)
-            guard !stopped else { return }
+            guard canContinueStart else { return }
             nativeSubtitles = native
             player.replaceCurrentItem(with: item)
             #else
@@ -101,7 +113,7 @@ final class PlayerModel: ObservableObject {
             observe()
             setUpRemote(title: d.title, course: d.course_title)
             await player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
-            guard !stopped else { return }
+            guard canContinueStart else { return }
             gate = SendGate(last: target)
             ready = true
             try? AVAudioSession.sharedInstance().setActive(true)
@@ -110,6 +122,7 @@ final class PlayerModel: ObservableObject {
             await loadCues(d)
             #endif
         } catch {
+            guard canContinueStart else { return }
             self.error = String(localized: "載入失敗：\(error.localizedDescription)")
         }
     }
@@ -118,6 +131,7 @@ final class PlayerModel: ObservableObject {
         if let text = DownloadCenter.shared.localSubtitles(videoID) {
             cues = CueIndex(Subtitles.parse(text))
         } else if d.has_sub, let list = try? await ShelfAPI.subtitles(d.id) {
+            guard canContinueStart else { return }
             cues = CueIndex(list)
         }
     }
@@ -133,6 +147,7 @@ final class PlayerModel: ObservableObject {
         timeObserver = nil
         for (command, target) in commands { command.removeTarget(target) }
         commands = []
+        nowPlayingBase.removeAll()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         bag.removeAll()
     }
@@ -155,8 +170,9 @@ final class PlayerModel: ObservableObject {
     func seek(to seconds: Double, report reportAfter: Bool = true) {
         player.seek(to: CMTime(seconds: max(0, seconds), preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             Task { @MainActor in
-                self?.updateNowPlaying()
-                if finished && reportAfter { self?.report() }
+                guard let self, !self.stopped else { return }
+                self.updateNowPlaying()
+                if finished && reportAfter { self.report() }
             }
         }
     }
@@ -199,17 +215,30 @@ final class PlayerModel: ObservableObject {
             updateNowPlaying()
         }.store(in: &bag)
         player.publisher(for: \.rate).removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] _ in self?.updateNowPlaying() }.store(in: &bag)
-        player.publisher(for: \.currentItem?.status).removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] status in
-            DebugLog.log("影片狀態 \(status.map { String($0.rawValue) } ?? "nil") 錯誤 \(self?.player.currentItem?.error?.localizedDescription ?? "-")")
-        }.store(in: &bag)
+        if let item = player.currentItem {
+            item.publisher(for: \.status).removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] status in
+                guard let self, !self.stopped else { return }
+                DebugLog.log("影片狀態 \(status.rawValue) 錯誤 \(item.error?.localizedDescription ?? "-")")
+                if status == .failed { self.playbackFailed(item.error) }
+            }.store(in: &bag)
+            NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] note in
+                    guard let self, !self.stopped else { return }
+                    self.playbackFailed((note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error) ?? item.error)
+                }.store(in: &bag)
+        }
         NotificationCenter.default.publisher(for: AVPlayerItem.playbackStalledNotification)
             .sink { _ in DebugLog.log("播放卡住（stalled）") }.store(in: &bag)
-        NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification)
-            .sink { note in DebugLog.log("播放失敗 \((note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription ?? "-")") }.store(in: &bag)
         NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
             .sink { [weak self] _ in self?.report() }.store(in: &bag)
         NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)
             .sink { [weak self] _ in ProgressSync.flush(); Task { await self?.checkElsewhere() } }.store(in: &bag)
+    }
+
+    private func playbackFailed(_ cause: Error?) {
+        error = cause.map { String(localized: "播放失敗：\($0.localizedDescription)") } ?? String(localized: "播放失敗")
+        DebugLog.log(error ?? "播放失敗")
     }
 
     private func tick(_ t: Double) {
@@ -260,7 +289,7 @@ final class PlayerModel: ObservableObject {
     private var nowPlayingBase: [String: Any] = [:]
 
     private func updateNowPlaying() {
-        guard !nowPlayingBase.isEmpty else { return }
+        guard !stopped, !nowPlayingBase.isEmpty else { return }
         var info = nowPlayingBase
         info[MPMediaItemPropertyPlaybackDuration] = length
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position
