@@ -55,6 +55,7 @@ class ShelfUITestCase: XCTestCase {
             app.launchArguments = ["-shelf.server", server]
         }
         app.launchEnvironment["UITEST_HOOKS"] = "1"
+        app.launchEnvironment["UITEST_MUTE"] = "1"
         app.launch()
         if !resetServer {
             waitUntil(20, "主視窗網頁沒出現") { web.exists }

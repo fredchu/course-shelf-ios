@@ -46,6 +46,10 @@ final class PlayerModel: ObservableObject {
     init(videoID: String, startAt: Double?) {
         self.videoID = videoID
         self.startAt = startAt
+        let environment = ProcessInfo.processInfo.environment
+        if environment["UITEST_HOOKS"] == "1", environment["UITEST_MUTE"] == "1" {
+            player.isMuted = true
+        }
         #if os(visionOS)
         player.publisher(for: \.defaultRate, options: [.initial, .new])
             .removeDuplicates()
