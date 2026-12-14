@@ -1,6 +1,6 @@
 # Vision Pro 版：操作流程規格與測試計畫
 
-狀態：第 2 版（已依 pi 審查修訂），待第二份審查。iPhone 版行為不變（見「F12 iPhone 不退步」）。
+狀態：第 3 版（已依 pi 審查、agy 審查修訂）。iPhone 版行為不變（見「F12 iPhone 不退步」）。
 
 ## 背景與已知問題
 
@@ -11,21 +11,32 @@
 - **實機回報的錯誤**：按播放器視窗的系統關閉鈕，或主視窗控制畫面左上角的往下箭頭，只有影片消失，回不到原本在看的網頁（接著看、課程頁等）。
 - 設計缺口：控制畫面蓋住整個網頁，看影片時沒辦法逛課架、換片。
 
-## 設計決定（第 2 版，依 pi 審查 B1–B3、M1–M11 修訂）
+## 設計決定（第 3 版）
 
-1. **主視窗永遠看得到網頁。** 有影片在播時，主視窗變成左右兩欄：左邊網頁（原樣可操作，右下浮動鈕只在左欄內），右邊「播放控制欄」（420pt，可捲動）。沒有影片時網頁佔滿。主視窗最小寬度 900pt；不再用蓋住整頁的 overlay。
+1. **主視窗永遠看得到網頁。** 有影片在播時，主視窗變成左右兩欄：左邊網頁（原樣可操作，右下浮動鈕只在左欄內），右邊「播放控制欄」（420pt；沿用現有 `VStack`＋下方 `List` 自己捲動，**不要**外包 `ScrollView`）。沒有影片時網頁佔滿。不再用蓋住整頁的 overlay。
+   - visionOS 主視窗：`WindowGroup(id: "main", for: String.self) { … } defaultValue: { "main" }`，固定一個值，所以永遠只有一個主視窗；`.defaultSize(width: 1280, height: 800)`、`.windowResizability(.contentMinSize)`，根內容 `.frame(minWidth: 900, minHeight: 500)`（伺服器設定畫面不套最小寬度以外的限制）。以上全在 `#if os(visionOS)`；iPhone 的 `WindowGroup` 不動。
 2. **播放器視窗只有一個，只放影片**（系統播放器＋2× 標示＋錯誤訊息），黑底，預設 1280×720。
 3. **三種生命週期分開管理**（解 B1、B3）：
    - **播放工作階段**（session）：`PlayerHub` 持有 `session = (generation, videoID, model, startTask)`。影片的啟動工作（`model.start()`）由 hub 建立與取消，**不掛在任何視窗的 `.task` 上**；`.video`、`.controls` 兩種畫面只顯示、不啟動、不停止。`.all`（iPhone）維持現在的 `.task { start }` 與 `onDisappear { stop }`，一行都不改。
    - **播放器視窗**：每開一個新視窗就給一個新的視窗值（`UUID().uuidString`），hub 記住 `liveWindow`（目前那個視窗的值）。`openWindow(id: "player", value: 新值)`。
    - **畫面**：`.id(session.generation)`，不是 `.id(PlayRequest)`。
-4. **播放器視窗自己管自己的去留**（解 B2、M2、M3）：視窗根節點（穩定的容器，不隨換片重建）在 `onAppear` 與 hub 狀態變化時比對：自己的值 ≠ `hub.liveWindow` → 用自己環境裡的 `dismissWindow()` 把自己關掉。這同時處理：控制欄按關閉、系統還原出來的孤兒視窗（App 重開後 hub 是空的）、舊視窗晚到的事件。根節點 `onDisappear` → `hub.windowGone(myValue)`：只有 `myValue == hub.liveWindow` 且 `!model.nativeFullScreen` 才結束工作階段；值不同（舊視窗）一律忽略。
-5. **關閉一律走 `hub.close()`**：取消啟動工作、`model.stop()`（照現有規則送最後進度）、session = nil、`liveWindow = nil`（播放器視窗看到後自己關）、`closedCount += 1`。冪等。
-6. **換片**：同一支（比 `videoID`，不比時間點）→ 只把播放器視窗叫到前面（`openWindow` 同一個值）。不同支 → 舊 session 停掉，新 session（generation + 1），沿用 `liveWindow`；沒有 `liveWindow` 才開新視窗。
-7. **網頁重新整理**：主視窗 `.task(id: hub.closedCount)` 等 1.5 秒，**若這時沒有 session** 才重新整理（換片或又開影片就不整理；task 被下一次取代時自動取消）。
-8. **回前景同步**（M6）：visionOS 在 App 層用 `scenePhase`（整個 App 的前景狀態）觸發 `ProgressSync.flush()`、`NotesSync.flush()`，不依賴主視窗存在。
-9. **主視窗找回來**（M1）：主視窗 `WindowGroup(id: "main")`。播放器視窗左下角加一個小鈕「課架」（visionOS 的 ornament），按了 `openWindow(id: "main")`。F6 列為模擬器必測。
-10. **播放失敗看得到**（M7）：`PlayerModel` 監看 `currentItem.status == .failed` 與播放途中失敗，設 `model.error`。播放器視窗與控制欄都顯示錯誤文字；關閉流程照 F5。這條 iPhone 也受益（只多顯示錯誤，不改其他行為）。
+4. **播放器視窗自己管自己的去留**：
+   - 「活視窗」的定義：`value != nil && value == hub.liveWindow`。`value` 為 `nil` 一律不是活視窗。
+   - **只有活視窗才顯示影片**：`if 是活視窗, let s = hub.session { PlayerScreen(model: s.model, role: .video).id(s.generation) } else { Color.black }`。舊視窗在關閉動畫中、還原出來的孤兒視窗，都不會接上新影片，所以同一個 `AVPlayer` 永遠只掛在一個播放畫面上。
+   - 根節點 `.onAppear` 與 `.onChange(of: hub.liveWindow)`：不是活視窗 → 自己關掉。**但** `hub.mainWindowCount == 0` 時（只剩這個視窗），先 `openWindow(id: "main", value: "main")`，下一個 runloop 再 `dismissWindow()`，避免 App 一個視窗都不剩。
+   - 根節點 `.onDisappear` → `hub.windowGone(value, force: false)`；只有活視窗且不在系統全螢幕中才結束工作階段。
+   - **全螢幕中被關**：根節點用一個小 `UIViewRepresentable` 拿到自己的 `UIWindowScene`，監聽 `UIScene.didDisconnectNotification`（只認自己的 scene）→ `hub.windowGone(value, force: true)`，略過全螢幕判斷。scene 斷線一定是真的關了。
+5. **關閉一律走 `hub.close()`**：開頭 `guard session != nil || liveWindow != nil else { return }`（冪等，不會重複加 `closedCount`）；取消啟動工作、`model.stop()`（照現有規則送最後進度）、`session = nil`、`liveWindow = nil`（播放器視窗看到後自己關）、`closedCount += 1`。
+6. **換片**：
+   - 同一支且沒有錯誤（`session.videoID == req.id && session.model.error == nil`，不比時間點）→ 不重建。
+   - 其他情況（不同支，或同一支但上次失敗要重試）→ 舊 session 取消啟動工作並 `stop()`，建新 session（generation + 1）。
+   - 兩種情況都**一律**呼叫 `openWindow(id: "player", value: target)`，`target` = `liveWindow`，沒有就產新 UUID 並設成 `liveWindow`。同一個值的視窗系統會叫到前面，不會開第二個。
+7. **網頁重新整理**：`RootView` 記 `@State handledCloseCount`（初值為出現當下的 `hub.closedCount`）。`.task(id: hub.closedCount)`：`closedCount == handledCloseCount` 直接結束（不會在剛打開時亂整理）；否則等 1.5 秒，更新 `handledCloseCount`，確認沒被取消且 `hub.session == nil` 才重新整理。
+8. **回前景同步**：visionOS 在 App 層用 `scenePhase`（整個 App 的前景狀態）觸發 `ProgressSync.flush()`、`NotesSync.flush()`；`RootView` 原本的 scenePhase 處理包進 `#if !os(visionOS)`，避免重複。
+9. **主視窗找回來**：播放器視窗的 ornament（視窗下方的附加列）放一顆「課架」鈕（`player.openMain`），按了 `openWindow(id: "main", value: "main")`：主視窗開著就叫到前面，關了就重建。`hub.mainWindowCount` 由主視窗根節點 `onAppear`／`onDisappear` 加減。
+10. **播放失敗看得到**：`PlayerModel` 觀察 `currentItem.status`，`.failed` 時設 `error`；`failedToPlayToEndTimeNotification` 綁 `object: 目前的 item`、`.receive(on: .main)`、`guard !stopped` 後設 `error`。播放器視窗與控制欄都顯示錯誤文字。iPhone 也受益（只多顯示錯誤）。
+11. **快速換片不打架**：`PlayerModel.start()` 每個 `await` 之後都 `guard !stopped, !Task.isCancelled else { return }`；`catch` 在已停止或已取消時不設錯誤；seek 完成回呼與 `updateNowPlaying()` 也先檢查 `!stopped`；`stop()` 清掉 `nowPlayingBase`。這些對 iPhone 只有防呆作用。
+12. **更換伺服器**：`CourseShelfApp` 的 `server` 改變時（visionOS）先 `PlayerHub.shared.close()`。
 
 ## 操作流程（做了什麼 → 應該看到什麼）
 
@@ -49,7 +60,7 @@
 
 ### F4 換片
 - 播放中在左邊網頁點另一支影片 → 舊影片進度送出；同一個播放器視窗換新影片從其進度開始；控制欄換成新影片；不會有兩個播放器視窗、不會有兩個聲音。
-- 點同一支正在播的影片（不管網頁帶的時間點）→ 不重新載入，只把播放器視窗叫到前面。
+- 點同一支正在播的影片（不管網頁帶的時間點）→ 不重新載入，只把播放器視窗叫到前面。上次載入失敗的話則重新載入。
 - 快速連點 A → B → A、影片還在載入時換片：最後只剩一個工作階段在播最後點的那支，只有一個聲音。
 
 ### F5 關閉（三個入口，結果相同）
@@ -65,7 +76,7 @@
 - 從 App 圖示打開時系統可能只把播放器視窗叫到前面：這是系統行為，「課架」小鈕是保證的入口。
 
 ### F6b App 被系統結束後重開
-- 系統可能把播放器視窗一起還原。hub 是空的 → 這個播放器視窗發現自己不是 `liveWindow`，自己關掉；不可留下黑窗。主視窗正常顯示網頁。
+- 系統可能把播放器視窗一起還原。hub 是空的 → 這個播放器視窗不是活視窗，不顯示影片並自己關掉；不可留下黑窗。若系統沒有一起還原主視窗，播放器視窗先開出主視窗再關自己，App 至少剩主視窗（網頁）。
 
 ### F7 主視窗的其他功能在播放中照常
 - 右下浮動鈕「已下載」「下載這門課」可開；開著時不影響播放。
@@ -93,46 +104,55 @@
 
 - `CourseShelfApp.swift`（visionOS 部分全在 `#if os(visionOS)` 內）
   - `PlayerHub`（`@MainActor`、`ObservableObject`）：
-    - `@Published session: Session?`（`generation`、`videoID`、`model`、`startTask`）、`@Published liveWindow: String?`、`@Published closedCount: Int`。
-    - `play(_ req:, open: OpenWindowAction)`：同 `videoID` → 有 `liveWindow` 就 `open(id: "player", value: liveWindow)` 叫前景。不同 → 舊 session `startTask.cancel()`＋`model.stop()`；建新 session、`startTask = Task { await model.start() }`；`liveWindow` 為空就產新值再 `open`。
-    - `close()`：冪等；取消啟動工作、`stop()`、`session = nil`、`liveWindow = nil`、`closedCount += 1`。
-    - `windowGone(_ value:)`：`value == liveWindow` 且 session 不在系統全螢幕中 → `close()`；否則忽略。
-  - `WindowGroup(id: "main")`：主視窗。visionOS 版面 `HStack(spacing: 0) { 左欄 ZStack(網頁＋浮動鈕); if let s = hub.session { 控制欄 PlayerScreen(model: s.model, role: .controls).id(s.generation).frame(width: 420) } }`，`.frame(minWidth: 900)`。拿掉 overlay 與 `PlayerHub.closed` 通知。`.task(id: hub.closedCount)` 處理 1.5 秒重新整理（第 7 條）。
-  - `WindowGroup(id: "player", for: String.self)`：根節點 `PlayerWindowRoot(value:)`，內容 `if let s = hub.session { PlayerScreen(model: s.model, role: .video).id(s.generation) } else { Color.black }`，加 ornament「課架」鈕。根節點 `.onAppear` 與 `.onChange(of: hub.liveWindow)`：自己的值 ≠ `hub.liveWindow` → `dismissWindow()`。`.onDisappear` → `hub.windowGone(value)`。
-  - App 層 `scenePhase`（visionOS）→ `.active` 時 flush 進度與備註。iPhone 的 `RootView` scenePhase 處理不動。
+    - `@Published session: Session?`（`generation`、`videoID`、`model`、`startTask`）、`@Published liveWindow: String?`、`@Published closedCount: Int`、`mainWindowCount: Int`。
+    - `play(_ req:) -> String`：照設計決定 6，回傳要開的視窗值，呼叫端（主視窗或已下載清單所在的主視窗）用自己的 `openWindow(id: "player", value:)` 開。
+    - `close()`：照設計決定 5。
+    - `windowGone(_ value: String?, force: Bool)`：`value` 是活視窗，且 `force` 或不在系統全螢幕中 → `close()`；否則忽略。
+  - 主視窗（設計決定 1）：版面 `HStack(spacing: 0) { 左欄 ZStack(網頁＋浮動鈕); if let s = hub.session { PlayerScreen(model: s.model, role: .controls).id(s.generation).frame(width: 420) } }`。拿掉 overlay 與 `PlayerHub.closed` 通知。根節點 `onAppear`／`onDisappear` 加減 `hub.mainWindowCount`。重新整理照設計決定 7。
+  - 播放器視窗 `WindowGroup(id: "player", for: String.self)`：根節點 `PlayerWindowRoot(value: String?)` 照設計決定 4；ornament 放「課架」鈕。`.defaultSize(width: 1280, height: 720)`。
+  - App 層 `scenePhase`（visionOS）照設計決定 8；`server` 改變照設計決定 12。
 - `PlayerScreen.swift`
-  - `Role` 維持 `.all / .video / .controls`。`.task { start }` 與 `onDisappear { stop }` 只在 `.all` 執行（`.video`、`.controls` 都不碰工作階段）。
+  - `Role` 維持 `.all / .video / .controls`。`.task { start }` 與 `onDisappear { stop }` 只在 `.all` 執行；`onDisappear` 先取消 `toastTask`（每種角色都做），再判斷要不要 stop。
+  - 建 `NotesStore` 的 `.task(id: model.detail?.id)` 在 `.video` 不跑（播放器視窗不打備註 API）。
   - `.controls` 版面適合 420pt 窄欄：標題列（關閉鈕呼叫 `PlayerHub.shared.close()`）、書籤備註鈕、錯誤訊息、分頁清單；不出現影片。
-  - `.video` 版面：只有影片，黑底填滿；`model.error` 不為空時在影片上顯示錯誤文字。
-- `PlayerModel.swift`：觀察 `player.currentItem?.status`，`.failed` 時設 `error`；`failedToPlayToEndTimeNotification` 也設 `error`（保留原有紀錄）。
-- 測試用 `accessibilityIdentifier`：`shelf.web`、`player.controls`、`player.video`、`player.close`、`player.bookmark`、`player.note`、`player.tabs.parts`、`player.tabs.notes`、`player.title`（控制欄標題）、`part.row.<n>`（段落列，目前段加 `.isSelected` trait）、`notes.count`（備註分頁的筆數文字）、`player.openMain`（ornament 鈕）。
-- 測試掛鉤：啟動環境變數 `UITEST_HOOKS=1` 時，播放器視窗多一顆隱形小鈕 `test.dismissPlayerWindow`，按了呼叫環境的 `dismissWindow()`（走真正的關窗，不直接呼叫 hub）。正式使用不會出現。
+  - `.video` 版面：只有影片，黑底填滿；`model.error` 不為空時在影片上顯示錯誤文字。外層背景 `landscape || role == .video ? .black : Theme.ground`。
+- `PlayerModel.swift`：照設計決定 10、11。
+- 測試用 `accessibilityIdentifier`：
+  - UIKit 層直接設：`WKWebView.accessibilityIdentifier = "shelf.web"`、`AVPlayerViewController.view.accessibilityIdentifier = "player.video"`（不要掛在 SwiftUI 外層容器，以免子元件繼承造成重複）。
+  - SwiftUI：`player.controls`（只掛在 visionOS 的控制欄容器，`.accessibilityElement(children: .contain)`）、`player.close`、`player.bookmark`、`player.bookmark.undo`（書籤提示條的「復原」）、`player.note`、`player.title`、`player.tabs`（掛在分段選擇器本體；筆數從按鈕標籤「備註（n）」讀）、`part.row.<n>`（**從 0 起算**，掛在段落的按鈕本身；目前段加 `.isSelected` trait）、`player.openMain`。
+- 測試掛鉤（只在啟動環境變數 `UITEST_HOOKS=1` 時出現，正式使用看不到）：
+  - 播放器視窗 ornament 多一顆**看得見、至少 44×44pt** 的按鈕 `test.dismissPlayerWindow`，按了呼叫環境的 `dismissWindow()`（走真正的關窗流程）。
+  - 主視窗右下多一顆按鈕 `test.dismissMainWindow`，按了呼叫環境的 `dismissWindow()`。
+  - `UITEST_RESET_SERVER=1`（且 `UITEST_HOOKS=1`）時，`CourseShelfApp.init()` 清掉 `shelf.server`，給 F1 測試用。
 
 ## 自動操作測試（XCUITest）
 
-新增 UI 測試目標 `CourseShelfUITests`（`project.yml` 加 `bundle.ui-testing` 目標，`supportedDestinations: [iOS, visionOS]`，scheme `CourseShelf` 的 test action 包含它）。對本機示範課架 `http://127.0.0.1:8850`（範例課程：讀書會、講座、範例課程；`talk-opening`「範例講座：開場」有 3 個段落、字幕、3 筆備註）。
+新增 UI 測試目標 `CourseShelfUITests`（`project.yml`：`type: bundle.ui-testing`、`platform: auto`、`supportedDestinations: [iOS, visionOS]`、`TARGETED_DEVICE_FAMILY: "1,7"`、`TEST_TARGET_NAME: CourseShelf`、`GENERATE_INFOPLIST_FILE: YES`、依賴 `CourseShelf`；另加 `schemes: CourseShelf` 定義 build 與 test，test 包含 `CourseShelfUITests`）。對本機示範課架 `http://127.0.0.1:8850`（範例課程：讀書會、講座、範例課程；`talk-opening`「範例講座：開場」有 3 個段落、字幕、3 筆備註）。
 
-- 伺服器用啟動參數設定：`["-shelf.server", "http://127.0.0.1:8850"]`（跳過 F1；F1 另寫一個不帶參數、先清掉設定的測試）。啟動後先等 `shelf.web` 出現。
+- 伺服器用啟動參數設定：`["-shelf.server", "http://127.0.0.1:8850"]`，環境變數 `UITEST_HOOKS=1`。啟動後先等 `shelf.web` 出現。F1 另寫 `testFirstLaunchSetup`：帶 `UITEST_RESET_SERVER=1`、不帶伺服器參數，輸入網址按連線 → `shelf.web` 出現。
 - **第 0 步（實作者必做）**：先寫一個暫時測試印出 `app.debugDescription`，確認 WKWebView 裡影片連結的實際元素類型與標籤、播放器視窗在階層裡怎麼找、系統關窗鈕找不找得到。依結果決定查詢寫法，並在回報中附上關鍵片段。
 - 網頁元素一律限定在 `shelf.web` 底下找，必要時捲動，等 `isHittable` 再點。
 - 判斷視窗：用「含有 `player.video` 的元素存在／消失」與「含有 `shelf.web` 的元素存在」判斷，不用 `app.windows.count`。
-- 書籤測試先記下 `notes.count`，驗證加一；測完刪掉那筆，避免重跑累積。
+- 書籤測試：先等備註分頁標籤的筆數 ≥ 3（示範片的備註已載入），再記下基準值；按書籤後驗證加一；再按 `player.bookmark.undo` 復原，驗證回到基準值（不留垃圾，也測到復原）。
 - 每個測試在開片後、操作前、操作後各存一張截圖附件；失敗時附 `app.debugDescription`。
 
 測試案例（visionOS）：
 1. `testOpenVideo`：點影片 → `player.video` 出現、`player.controls` 出現、`player.title` 是該影片、網頁仍可點。
 2. `testCloseFromControls`：按 `player.close` → `player.video` 與 `player.controls` 都消失、網頁仍在原頁。
-3. `testCloseFromPlayerWindow`：用系統關窗鈕（找得到的話）或 `test.dismissPlayerWindow` → 同 2。報告寫明用了哪一種。
+3. `testCloseFromPlayerWindow`：用系統關窗鈕（第 0 步找得到的話）或 `test.dismissPlayerWindow` → 同 2。報告寫明用了哪一種。
 4. `testSwitchVideo`：在網頁點另一支 → `player.title` 換成新影片、`player.video` 只有一個。
 5. `testCloseThenImmediatelyOpen`：按 `player.close` 後不等待，立刻點另一支 → 新影片的 `player.video` 與控制欄出現且 3 秒後仍在（B2 的回歸測試）。
-6. `testPartsAndBookmark`：點 `part.row.1` → 該列有 selected trait；按書籤 → `notes.count` 加一。
-7. `testMainWindowClosedPlayerSurvives`：開片後用掛鉤或系統方式關主視窗（做不到就寫明並列為人工驗收）→ `player.video` 仍在；按 `player.openMain` → `shelf.web` 與 `player.controls` 回來。
+6. `testPartsAndBookmark`：點 `part.row.1`（第 2 段）→ 該列有 selected trait；書籤照上面的步驟加一再復原。
+7. `testMainWindowClosedPlayerSurvives`：開片後按 `test.dismissMainWindow` → `player.video` 仍在；按 `player.openMain` → `shelf.web` 與 `player.controls` 回來。
+8. `testOpenMainWhileMainOpen`：主視窗開著時按 `player.openMain` → `shelf.web` 只有一個。
+9. `testSameVideoTwice`：播放中在網頁再點同一支 → `player.title` 不變、`player.video` 只有一個。
+10. `testFirstLaunchSetup`：見上。
 
 測試案例（iOS，確保不退步）：
-8. `testPhoneOpenAndClose`：點影片 → `player.video`、`player.bookmark` 出現；按 `player.close` → 回網頁。
-9. `testPhoneRotate`：開片後轉橫再轉直 → `player.video` 一直在、控制鈕回來。
+11. `testPhoneOpenAndClose`：點影片 → `player.video`、`player.bookmark` 出現；按 `player.close` → 回網頁。
+12. `testPhoneRotate`：開片後轉橫再轉直 → `player.video` 一直在、控制鈕回來。`tearDown` 一律轉回直的。
 
-人工驗收（模擬器做不到，交給實機）：捏住 2 倍速手感、系統全螢幕進出、真的聽有沒有兩個聲音、App 被系統結束後重開的還原（F6b）。
+人工驗收（模擬器做不到，交給實機）：捏住 2 倍速手感、系統全螢幕進出與全螢幕中關閉、真的聽有沒有兩個聲音、App 被系統結束後重開的還原（F6b）、系統視窗關閉鈕（若第 0 步找不到）。
 
 ## 不做的事
 - 不改伺服器、不改網頁。
