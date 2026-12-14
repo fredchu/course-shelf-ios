@@ -137,6 +137,26 @@ final class VisionFlowTests: ShelfUITestCase {
         XCTAssertEqual(title.label, original)
     }
 
+    func testFavoriteToggle() {
+        openFavoriteVideo()
+        tapFavorite(expect: true)
+        tapFavorite(expect: false)
+    }
+
+    func testFavoriteSurvivesMainReopen() {
+        app.launchEnvironment["UITEST_REOPEN_MAIN"] = "3"
+        openFavoriteVideo()
+        tapFavorite(expect: true)
+        let original = title.label
+        app.buttons["test.dismissMainWindow"].tap()
+        waitUntil(3, "主視窗沒關閉") { webCount == 0 && !controls.exists }
+        XCTAssertEqual(videoCount, 1)
+        waitUntil(20, "重開主視窗後收藏狀態沒有保留") {
+            webCount == 1 && controls.exists && title.exists && title.label == original &&
+                favoriteButton.exists && favoriteButton.isSelected
+        }
+    }
+
     func testSpeedToggle() {
         openVideo()
         let speed = app.buttons["player.speed2x"]

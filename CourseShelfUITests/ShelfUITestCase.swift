@@ -47,6 +47,77 @@ class ShelfUITestCase: XCTestCase {
         }
     }
 
+    private func favoriteRequest(_ request: URLRequest) -> Data? {
+        let done = XCTestExpectation(description: "等待收藏回應")
+        let result = FavoriteResponse()
+        let task = URLSession.shared.dataTask(with: request) { data, response, error in
+            if error == nil, (response as? HTTPURLResponse)?.statusCode == 200 {
+                result.data = data ?? Data()
+            }
+            done.fulfill()
+        }
+        task.resume()
+        guard XCTWaiter.wait(for: [done], timeout: request.timeoutInterval) == .completed else {
+            task.cancel()
+            return nil
+        }
+        return result.data
+    }
+
+    // 只在回應完成後讀取。
+    private final class FavoriteResponse: @unchecked Sendable { var data: Data? }
+
+    func serverFav(_ id: String, timeout: TimeInterval = 3) -> Bool? {
+        struct Detail: Decodable { let fav: Bool }
+        let url = URL(string: server)!.appending(path: "api/videos").appending(component: id)
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        guard let data = favoriteRequest(request) else { return nil }
+        return try? JSONDecoder().decode(Detail.self, from: data).fav
+    }
+
+    func setServerFav(_ id: String, _ on: Bool) {
+        let url = URL(string: server)!.appending(path: "api/favorites").appending(component: id)
+        var request = URLRequest(url: url, timeoutInterval: 3)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try! JSONEncoder().encode(["on": on])
+        XCTAssertNotNil(favoriteRequest(request), "收藏清場失敗")
+    }
+
+    var favoriteButton: XCUIElement { app.buttons["player.favorite"] }
+    // prepareVideos 最後寫入這支片，所以它排在「接著看」第一位。
+    private let favoriteID = "talk-opening"
+
+    func openFavoriteVideo() {
+        addTeardownBlock { self.setServerFav(self.favoriteID, false) }
+        setServerFav(favoriteID, false)
+        launch()
+        playVideo(0)
+        waitUntil(20, "開錯示範片") { title.exists && title.label == "20261001 範例講座：開場" }
+        waitUntil(15, "星星未就緒或已選取") {
+            favoriteButton.exists && favoriteButton.isEnabled && favoriteButton.isHittable && !favoriteButton.isSelected
+        }
+    }
+
+    func tapFavorite(expect on: Bool) {
+        favoriteButton.tap()
+        waitUntil(10, "星星沒有切換") { favoriteButton.exists && favoriteButton.isSelected == on }
+        // 留一張畫面在測試結果裡，給人看星星的樣子（模擬器外部截圖在電腦忙時太慢）。
+        // Vision Pro 模擬器不支援測試內截圖（會直接判失敗），那邊看測試自動錄的影片
+        #if !os(visionOS)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = on ? "favorite-on" : "favorite-off"
+        shot.lifetime = .keepAlways
+        add(shot)
+        #endif
+        let end = Date().addingTimeInterval(10)
+        while end.timeIntervalSinceNow > 0 {
+            if serverFav(favoriteID, timeout: min(3, max(0.001, end.timeIntervalSinceNow))) == on { return }
+            Thread.sleep(forTimeInterval: max(0, min(0.5, end.timeIntervalSinceNow)))
+        }
+        XCTFail("伺服器未確認收藏狀態：\(on)")
+    }
+
     func launch(resetServer: Bool = false) {
         if resetServer {
             app.launchEnvironment["UITEST_RESET_SERVER"] = "1"

@@ -54,11 +54,22 @@ struct PlayerScreen: View {
                     .accessibilityLabel("關閉")
                     .accessibilityIdentifier("player.close")
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(model.detail?.title ?? String(localized: "載入中…")).font(Theme.display(20, relativeTo: .title3)).foregroundStyle(Theme.ink).lineLimit(1)
+                        // 兩行：標題常以日期開頭，一行在 Vision Pro 控制欄只剩日期
+                        Text(model.detail?.title ?? String(localized: "載入中…")).font(Theme.display(20, relativeTo: .title3)).foregroundStyle(Theme.ink).lineLimit(2)
                             .accessibilityIdentifier("player.title")
-                        Text(model.detail?.course_title ?? "").font(.footnote).foregroundStyle(Theme.inkSoft).lineLimit(1)
+                        if model.favoriteRejected {
+                            // 伺服器拒絕收藏、星星已退回：在課名的位置說一聲，幾秒後換回課名
+                            Text("收藏沒有成功").font(.footnote).foregroundStyle(Theme.warn).lineLimit(1)
+                                .task {
+                                    try? await Task.sleep(for: .seconds(4))
+                                    model.favoriteRejected = false
+                                }
+                        } else {
+                            Text(model.detail?.course_title ?? "").font(.footnote).foregroundStyle(Theme.inkSoft).lineLimit(1)
+                        }
                     }
                     Spacer()
+                    favoriteButton
                     downloadButton
                         #if os(visionOS)
                         .accessibilityIdentifier("player.download")
@@ -267,6 +278,27 @@ struct PlayerScreen: View {
         toastTask = nil
         notesStore?.delete(note)
         withAnimation { toastNote = nil }
+    }
+
+    private var favoriteButton: some View {
+        #if os(visionOS)
+        let color = Color(red: 0x3D / 255, green: 0x2F / 255, blue: 0x0C / 255)
+        #else
+        let color = model.favorite ? Theme.tint : Theme.ink
+        #endif
+        return Button(action: model.toggleFavorite) {
+            Image(systemName: model.favorite ? "star.fill" : "star")
+                .font(.title3)
+                .foregroundStyle(color)
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .disabled(model.detail == nil)
+        .accessibilityIdentifier("player.favorite")
+        .accessibilityLabel(model.favorite ? String(localized: "已收藏") : String(localized: "收藏"))
+        .accessibilityAddTraits(model.favorite ? .isSelected : [])
+        #if !os(visionOS)
+        .sensoryFeedback(.selection, trigger: model.favoriteTaps)
+        #endif
     }
 
     @ViewBuilder

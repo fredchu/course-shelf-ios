@@ -9,6 +9,10 @@ final class PlayerModel: ObservableObject {
     let videoID: String
     let player = AVPlayer()
     @Published var detail: VideoDetail?
+    @Published var favorite = false
+    // 自己按星星的次數（觸感回饋只跟著按的動作，不跟著伺服器讀回來的狀態）
+    @Published var favoriteTaps = 0
+    @Published var favoriteRejected = false
     @Published var error: String?
     @Published var subtitle: String?
     // Vision Pro：字幕已做成影片的字幕軌、由系統播放器畫，App 自己就不再畫
@@ -46,6 +50,16 @@ final class PlayerModel: ObservableObject {
     init(videoID: String, startAt: Double?) {
         self.videoID = videoID
         self.startAt = startAt
+        NotificationCenter.default.publisher(for: FavoriteSync.changed)
+            .sink { [weak self] note in
+                guard let self, note.object as? String == self.videoID else { return }
+                self.favorite = FavoriteSync.state(self.videoID, fallback: self.detail?.fav ?? false)
+            }.store(in: &bag)
+        NotificationCenter.default.publisher(for: FavoriteSync.rejectedNote)
+            .sink { [weak self] note in
+                guard let self, note.object as? String == self.videoID else { return }
+                self.favoriteRejected = true
+            }.store(in: &bag)
         let environment = ProcessInfo.processInfo.environment
         if environment["UITEST_HOOKS"] == "1", environment["UITEST_MUTE"] == "1" {
             player.isMuted = true
@@ -63,6 +77,17 @@ final class PlayerModel: ObservableObject {
                 EventLog.log("rate", "rate=\(rate) defaultRate=\(player?.defaultRate ?? 0)")
             }.store(in: &bag)
         #endif
+    }
+
+    func toggleFavorite() {
+        guard detail != nil, !stopped else { return }
+        let on = !favorite
+        favoriteTaps += 1
+        favoriteRejected = false
+        #if os(visionOS)
+        EventLog.log("tapFavorite", on ? "on" : "off")
+        #endif
+        FavoriteSync.toggle(videoID, to: on)
     }
 
     #if os(visionOS)
@@ -125,11 +150,13 @@ final class PlayerModel: ObservableObject {
         #endif
         do {
             ProgressSync.flush()
+            FavoriteSync.flush()
             let downloads = DownloadCenter.shared
             // 有網路用後台的最新資料；沒網路但下載過，就用下載時存的資料
             let d: VideoDetail
             let timeout: TimeInterval? = downloads.localVideo(videoID) != nil && downloads.localDetail(videoID) != nil ? 4 : nil
             var fromNetwork = true
+            let favTicket = FavoriteSync.ticket(videoID)
             do { d = try await ShelfAPI.video(videoID, timeout: timeout) } catch {
                 guard canContinueStart else { return }
                 fromNetwork = false
@@ -137,6 +164,10 @@ final class PlayerModel: ObservableObject {
                 d = saved
             }
             guard canContinueStart else { return }
+            if fromNetwork, let fav = d.fav {
+                FavoriteSync.learned(videoID, fav, ticket: favTicket)
+            }
+            favorite = FavoriteSync.state(videoID, fallback: d.fav ?? false)
             detail = d
             // 這台離線看過、還沒送上去的進度比後台新，就從這台的位置接著播
             var resumeAt = d.position
@@ -292,7 +323,7 @@ final class PlayerModel: ObservableObject {
         NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
             .sink { [weak self] _ in self?.report() }.store(in: &bag)
         NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)
-            .sink { [weak self] _ in ProgressSync.flush(); Task { await self?.checkElsewhere() } }.store(in: &bag)
+            .sink { [weak self] _ in ProgressSync.flush(); FavoriteSync.flush(); Task { await self?.checkElsewhere() } }.store(in: &bag)
     }
 
     private func playbackFailed(_ cause: Error?) {

@@ -69,6 +69,7 @@ struct CourseShelfApp: App {
             if phase == .active {
                 ProgressSync.flush()
                 NotesSync.flush()
+                FavoriteSync.flush()
             }
         }
 
@@ -483,11 +484,13 @@ struct RootView: View {
         .onAppear {
             ProgressSync.flush()
             NotesSync.flush()
+            FavoriteSync.flush()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 ProgressSync.flush()
                 NotesSync.flush()
+                FavoriteSync.flush()
             }
         }
         #endif

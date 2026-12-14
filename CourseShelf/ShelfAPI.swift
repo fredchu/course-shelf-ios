@@ -48,6 +48,7 @@ struct VideoDetail: Codable {
     let title: String
     let course: String
     let course_title: String
+    let fav: Bool?
     let has_sub: Bool
     let has_small: Bool
     let position: Double
@@ -100,6 +101,16 @@ enum ShelfAPI {
         let (data, response) = try await URLSession.shared.data(for: request)
         try check(response)
         return try JSONDecoder().decode(VideoDetail.self, from: data)
+    }
+
+    static func setFavorite(_ id: String, on: Bool) async throws {
+        let url = Shelf.base.appending(path: "api/favorites").appending(component: id)
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.httpBody = try JSONEncoder().encode(["on": on])
+        let (_, response) = try await URLSession.shared.data(for: request)
+        try check(response)
     }
 
     static func subtitles(_ id: String) async throws -> [Cue] {

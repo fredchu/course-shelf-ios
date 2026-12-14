@@ -18,6 +18,12 @@ final class PhoneFlowTests: ShelfUITestCase {
         pauseForScreenshot()
     }
 
+    func testFavoriteToggle() {
+        openFavoriteVideo()
+        tapFavorite(expect: true)
+        tapFavorite(expect: false)
+    }
+
     func testPhoneOpenAndClose() {
         openVideo()
         closeButton.tap()
