@@ -161,6 +161,38 @@
 - 依紀錄決定：主視窗在背景時關播放器、全螢幕中關閉、最後一個視窗這三種情況要不要修、怎麼修。
 - 用到的系統通知順序以紀錄為準，寫進規格當前提，再送審。
 
+### 第二階段第 1 版（12-14 晚，依實機紀錄）
+
+Fred 回報：播影片時按影片上的叉叉，聲音還在；把影片和主視窗都關掉後，App 再也叫不出主視窗，要強制關閉。
+
+**紀錄裡的事實**（`vision-events-pull` 22:42–22:53，共 3 次開 App，2 次強制關閉）：
+- 影片一載入就有 `fullScreenBegin`，同時多連一個系統自己的 scene（下稱「全螢幕 scene」）。
+- 按影片上的系統叉叉＝全螢幕 scene `sceneDisconnect`，緊接 `fullScreenEnd`。共 4 次（22:48:22、22:49:57、22:50:05、22:50:45），每次都對得上。
+- 叉叉之後播放器視窗的 scene **沒有斷線**，還在前景；`rate` 還是 1.0，聲音繼續播。播放器只是從全螢幕退回視窗。
+- 兩次強制關閉前都是同一個順序：開片 → 關主視窗（`mainDisappear mainWindowCount=0`，播放器 `stay`）→ 按叉叉 → 只剩一個還在出聲的播放器視窗。Vision Pro 的控制欄（關閉鈕、2×、下載）在主視窗裡，主視窗關了就沒有關閉鈕，只剩附加列的「課架」鈕。
+- 切換影片（`play generation=2`）、App 退到背景（22:47:59 全部 `sceneBackground`）都**沒有** `fullScreenEnd`，也沒有全螢幕 scene 斷線。
+- 第 4 個記號之後 Fred 沒再按記號，12 步清單沒做完；本版只處理上面這兩個問題。
+
+**改法**（只在 visionOS，iPhone 不變）：
+
+- V1 系統叉叉＝關播放器。`willEndFullScreenPresentation` 的轉場完成且沒有取消時，若這個畫面的 `model` 還是 `PlayerHub.shared.session?.model`（同一個物件），呼叫 `PlayerHub.shared.close(reason: "fullScreenX")`。取消的轉場、舊影片的畫面都不關。關閉後跟按關閉鈕一樣：停片、主視窗收回控制欄、播放器視窗自己關掉。
+- V2 關播放器時主視窗不在，就先叫回主視窗。`close` 的原因是使用者動作（`tapClose`、`fullScreenX`、V3 的 `lastWindow`）且當下 `mainWindowCount == 0` 時，`PlayerHub` 記一個「要叫回主視窗」的旗標。播放器視窗 `reconcileWindow` 走到關自己那一支時，先看旗標：有就清掉旗標、`openWindow(id: "main", value: "main")`，再 `dismissWindow()`。這樣 App 不會變成一個視窗都沒有，也不會只剩一個出聲的視窗。
+  - 只有使用者關播放器才叫回主視窗。單獨關主視窗、殘留的舊播放器視窗出現，都**不**叫回主視窗（R2、`testMainWindowClosedStaysClosed`、`testStrayPlayerAfterMainClosed` 照舊）。
+- V3 主視窗不在時，使用者用視窗列關掉播放器視窗＝關播放器。播放器 scene `sceneDisconnect` 當下，已連線的 scene 裡**沒有任何主視窗 scene** → `windowGone(liveWindow, force: true, reason: "lastWindow")`。現有「主視窗在前景才關」的規則不動；主視窗在背景（例如摘下頭顯）時照舊不關，保住背景續播。
+  - V3 關的時候視窗已經沒了，不叫回主視窗（旗標會設，但沒有活著的播放器視窗去讀它；下次 `close` 或開片前要清掉，見 V4）。
+- V4 `play` 開新影片時清掉「要叫回主視窗」的旗標，免得舊旗標讓下一次關片多開一個主視窗。
+
+**風險與取捨**：
+- 叉叉從「退回視窗」改成「關掉影片」。退回視窗那個樣子本來就沒有控制欄（控制欄在主視窗），留著沒用處，Fred 的期待也是關掉。
+- ⚠️ 還沒驗證：系統在記憶體不夠時會不會主動斷開背景中的播放器 scene。若會，V3 會在「主視窗已關、頭顯摘下」時停掉背景播放。紀錄裡背景時只有 `sceneBackground`，沒有斷線，先接受這個風險。
+
+**測試**（visionOS 模擬器；系統叉叉在模擬器按不到，用測試掛鉤代替，掛鉤呼叫跟 V1 同一個函式）：
+- 新 `testSystemCloseStopsPlayer`：開片 → 測試鈕「模擬系統叉叉」→ 影片數 0、播放器視窗數 0、主視窗還在、控制欄收回。
+- 新 `testSystemCloseWithMainClosedReopensMain`：開片 → 關主視窗 → 模擬系統叉叉 → 等到主視窗回來（網頁數 1）、播放器視窗數 0、影片數 0。
+- 新 `testCloseLastPlayerWindowStops`：開片 → 關主視窗 → 用既有測試掛鉤關播放器視窗 → 已連線的 scene 數 0 或影片停（以模擬器能量到的為準，量不到就寫明只靠實機驗）。
+- 既有 visionOS 全部測試、iPhone 測試、單元測試照跑，全過才裝機。
+- 實機請 Fred 驗 3 件事（每件按一次記號）：①主視窗開著，按叉叉 → 聲音停、播放器視窗關；②先關主視窗再按叉叉 → 聲音停、主視窗自己回來；③先關主視窗，再用視窗下方的關閉點關播放器 → 聲音停，點 App 圖示能叫出主視窗。
+
 ## 第 5 版修正（12-14 實機回報）
 
 Fred 在 Vision Pro 實機照人工驗收清單測過。結果：開片、控制欄關閉、換片、全螢幕單一字幕、全螢幕關閉回網頁、播放器開在右邊，都正常。以下四項要修。第 2 版草稿經 agy 審查（4 blocker、3 major、2 minor），已全部採納改寫。
