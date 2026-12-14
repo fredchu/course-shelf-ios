@@ -1,6 +1,6 @@
 # Vision Pro 版：操作流程規格與測試計畫
 
-狀態：第 4 版（pi、agy 各審一輪＋pi 限縮審查一輪，剩餘意見已修）。可進入實作。iPhone 版行為不變（見「F12 iPhone 不退步」）。
+狀態：第 5 版草稿（加「第 5 版修正」一節，依 12-14 實機回報；待審查）。第 4 版已實作並通過模擬器測試。iPhone 版行為不變（見「F12 iPhone 不退步」）。
 
 ## 背景與已知問題
 
@@ -37,6 +37,54 @@
 10. **播放失敗看得到**：`PlayerModel` 觀察 `currentItem.status`，`.failed` 時設 `error`；`failedToPlayToEndTimeNotification` 綁 `object: 目前的 item`、`.receive(on: .main)`、`guard !stopped` 後設 `error`。播放器視窗與控制欄都顯示錯誤文字。iPhone 也受益（只多顯示錯誤）。
 11. **快速換片不打架**：`PlayerModel.start()` 每個 `await` 之後都 `guard !stopped else { return }`；`Task.isCancelled` 的檢查**只在 visionOS**（`#if os(visionOS)`）加，因為 iPhone 的 `.task` 在進系統全螢幕時會被取消，加了會讓 iPhone 卡在啟動一半；`catch` 在已停止或已取消時不設錯誤；seek 完成回呼與 `updateNowPlaying()` 也先檢查 `!stopped`；`stop()` 清掉 `nowPlayingBase`。這些對 iPhone 只有防呆作用。
 12. **更換伺服器**：`CourseShelfApp` 的 `server` 改變時（visionOS）先 `PlayerHub.shared.close()`。
+
+## 第 5 版修正（12-14 實機回報）
+
+Fred 在 Vision Pro 實機照人工驗收清單測過。結果：開片、控制欄關閉、換片、全螢幕單一字幕、全螢幕關閉回網頁、播放器開在右邊，都正常。以下三項要修，另一項要重測。
+
+### R1 用系統關閉條關播放器視窗：影片不見，聲音繼續播
+- **現象**：按播放器視窗下方系統的關閉條 → 視窗消失，但聲音繼續播，控制欄還在。
+- **原因**（模擬器實測＋Apple 論壇）：
+  - visionOS 關掉 App 的「非最後一個」視窗時，系統只切斷（disconnect）那個 scene。SwiftUI 不一定呼叫 `onDisappear`；`didDiscardSceneSessions` 也不一定立刻來，可能要等下次啟動。
+  - 設計決定 4 只靠這兩條，所以 `hub.close()` 沒被呼叫。
+  - 關掉「最後一個」視窗時，系統是把 App 收到背景，跟視窗離開視線約 61 秒被收到背景分不出來。
+  - 參考：[論壇 839789](https://developer.apple.com/forums/thread/839789)、[論壇 747382](https://developer.apple.com/forums/thread/747382)、[Apple 文件：多 scene 的視窗生命週期](https://developer.apple.com/documentation/visionos/handling-the-window-life-cycle-with-multiple-scenes)。
+- **修法**（修改設計決定 4 的「不用 didDisconnectNotification」）：
+  - `PlayerHub` 監聽 `UIScene.didDisconnectNotification`。斷線的 scene 符合 `session.persistentIdentifier == hub.playerSessionID` 時，呼叫 `hub.windowGone(hub.liveWindow, force: false)`。
+  - `force: false` 的意思是：系統全螢幕中斷線不算關閉，沿用現有規則。
+  - `didDiscardSceneSessions` 照舊保留，當第二道保險。`close()` 本來就能重複呼叫，不怕兩條都觸發。
+- **接受的限制**：播放器是 App 最後一個視窗時（主視窗已關），按關閉條等於 App 進背景，聲音會繼續播。這跟視窗離開視線時一樣，App 分不出來。要停就用系統的播放控制，或先叫回主視窗再關。列入人工驗收說明。
+
+### R2 關掉主視窗、什麼都不按，主視窗自己又跳出來
+- **現象**：播放中關掉主視窗 → 影片繼續播（正確），但主視窗自己又跳出來。
+- **原因**：
+  - 程式裡只有一個地方會自動開主視窗：「不是活視窗的播放器視窗」發現 `mainWindowCount == 0`，就先開主視窗（設計決定 4，原本是為 F6b 只剩孤兒視窗的情況）。
+  - 模擬器乾淨狀態重現不出來，新測試 `testMainWindowClosedStaysClosed` 通過。所以實機上應該有殘留的舊播放器視窗。
+  - 殘留最可能由 R1 造成：被關掉的視窗沒走 `close()`，或系統還原了舊版本留下的視窗。
+- **修法**：不是活視窗時，
+  - `hub.mainWindowCount > 0` **或** `hub.liveWindow != nil`（還有活的播放器視窗，App 不會因為關掉自己而沒視窗）→ 直接 `dismissWindow()` 關自己。
+  - 兩者都沒有（只剩自己）→ 照舊先開主視窗，等 `mainWindowCount > 0` 再關自己（F6b 不變）。
+  - `.onChange(of: hub.liveWindow)` 已經會觸發重新判斷，不用新增觸發點。
+
+### R3 全螢幕的系統控制列沒有影片與章節標題
+- **修法**（只在 visionOS）：
+  - 播放項目建好後設 `AVPlayerItem.externalMetadata`：標題（`AVMetadataIdentifier.commonIdentifierTitle`）放影片標題。副標題（`AVMetadataIdentifier.iTunesMetadataTrackSubTitle`）放目前段落，格式跟段落清單一樣，例如「2. 重點」；沒有段落時放課程名稱。
+  - 目前段落一變就重設 `externalMetadata`（整個陣列重給），控制列跟著更新。
+  - 字幕軌（`SubtitleTrack.item(...)`）做出來的項目也要設。
+  - iPhone 不動（F12）。
+- 系統的章節清單（`navigationMarkerGroups`）在 visionOS SDK 找不到，不做。
+
+### R4 「捏住 2 倍速」要重測（清單寫錯）
+- 人工驗收清單第 7 項誤寫成「兩指放大畫面」，Fred 測的是縮放。規格本來的行為是 F3：眼睛看影片、捏住約 1 秒 → 2 倍速，上方出現「2×」，放開回原速。
+- 程式不改，請 Fred 重測。如果系統播放器吃掉了這個手勢，再另外討論。
+
+### 第 5 版新增測試
+- `testMainWindowClosedStaysClosed`（R2，已寫好並通過）：關主視窗後等 8 秒，主視窗不可自己回來，影片要繼續播。
+- `testStrayPlayerWindowClosesItself`（R2）：新增測試掛鉤 `test.openStrayPlayer`，放在主視窗右下，只在 `UITEST_HOOKS=1` 時出現。按了 `openWindow(id: "player", value: 新 UUID)`，開出一個不是活視窗的播放器視窗。
+  - 播放中按 → 幾秒內 `test.sceneCount` 回到 2（主視窗＋活的播放器視窗），影片仍是 1 支、標題不變。
+  - 沒有影片時按 → `test.sceneCount` 回到 1。
+- R1：模擬器按不到系統關閉條，列人工驗收。
+- R3：系統播放器的標題，測試大概讀不到（第 0 步發現影片載入後視窗內容被接管），先試著讀；讀不到就列人工驗收。
 
 ## 操作流程（做了什麼 → 應該看到什麼）
 

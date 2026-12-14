@@ -106,6 +106,16 @@ final class VisionFlowTests: ShelfUITestCase {
         XCTAssertEqual(videoCount, 1)
     }
 
+    // 主視窗關掉、什麼都不按：主視窗不能自己跳回來，影片繼續播（Fred 12-14 實機回報第 4 項）
+    func testMainWindowClosedStaysClosed() {
+        openVideo()
+        app.buttons["test.dismissMainWindow"].tap()
+        waitUntil(5, "主視窗沒關閉") { webCount == 0 }
+        sleep(8)
+        XCTAssertEqual(webCount, 0, "主視窗自己跳回來了")
+        XCTAssertEqual(videoCount, 1, "影片不見了")
+    }
+
     func testOpenMainWhileMainOpen() {
         openVideo()
         openMainButton.tap()
