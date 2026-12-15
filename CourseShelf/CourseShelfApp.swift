@@ -101,7 +101,7 @@ struct CourseShelfApp: App {
 }
 
 // 自動操作測試的掛鉤開關：只有測試程式帶 UITEST_HOOKS=1 啟動時才會出現測試用按鈕
-private let uiTestHooks = ProcessInfo.processInfo.environment["UITEST_HOOKS"] == "1"
+let uiTestHooks = ProcessInfo.processInfo.environment["UITEST_HOOKS"] == "1"
 
 #if os(visionOS)
 
@@ -421,6 +421,7 @@ struct RootView: View {
         ZStack(alignment: .bottomTrailing) {
             ShelfWebView(
                 reloadToken: reloadToken,
+                savedJSON: downloads.webSavedJSON,
                 onPlay: { request = $0 },
                 onCourse: { courseID = $0 },
                 onSaved: { if request == nil { showOffline = true } },
@@ -467,11 +468,17 @@ struct RootView: View {
                     Text("\(hub.strayAppear)").font(.caption2).accessibilityIdentifier("test.strayAppear")
                     #endif
                     ForEach(0..<2, id: \.self) { n in
-                        Button { NotificationCenter.default.post(name: ShelfWebView.uiTestClick, object: n) } label: {
-                            floatingIcon("\(n + 1).circle")
+                        HStack {
+                            Button {
+                                NotificationCenter.default.post(name: ShelfWebView.uiTestClick, object: n, userInfo: ["course": true])
+                            } label: { floatingIcon("book") }
+                            .accessibilityIdentifier("test.course.\(n)")
+                            Button { NotificationCenter.default.post(name: ShelfWebView.uiTestClick, object: n) } label: {
+                                floatingIcon("\(n + 1).circle")
+                            }
+                            .accessibilityLabel("測試：點第 \(n + 1) 支影片")
+                            .accessibilityIdentifier("test.play.\(n)")
                         }
-                        .accessibilityLabel("測試：點第 \(n + 1) 支影片")
-                        .accessibilityIdentifier("test.play.\(n)")
                     }
                 }
                 #if os(visionOS) && DEBUG
@@ -482,7 +489,16 @@ struct RootView: View {
                         floatingIcon("square.and.arrow.down.on.square")
                     }
                     .accessibilityLabel("下載這門課")
-                    .sheet(isPresented: $showCourse) { CourseDownloadSheet(courseID: courseID) }
+                    .sheet(isPresented: $showCourse) {
+                        CourseDownloadSheet(courseID: courseID)
+                            .overlay(alignment: .bottomLeading) {
+                                if uiTestHooks {
+                                    Text(verbatim: String(downloads.saved.count))
+                                        .accessibilityIdentifier("test.savedCount")
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                    }
                 }
                 Button { showOffline = true } label: {
                     floatingIcon("arrow.down.circle.fill")

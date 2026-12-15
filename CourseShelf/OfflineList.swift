@@ -1,4 +1,5 @@
 import SwiftUI
+import ShelfCore
 
 struct OfflineListView: View {
     let onPlay: (String) -> Void
@@ -6,6 +7,43 @@ struct OfflineListView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var showSettings = false
+
+    private var summary: some View {
+        let total = downloads.savedGroups.reduce(Int64(0)) { $0 + $1.bytes }
+        let free = freeSpace().map { Text("，手機還剩 ") + Text(formatBytes($0)).font(Theme.numeric(13)) } ?? Text("")
+        return Text("已下載 ") + Text("\(downloads.saved.count)").font(Theme.numeric(13))
+            + Text(" 支，共 ") + Text(formatBytes(total)).font(Theme.numeric(13)) + free
+    }
+
+    @ViewBuilder private func savedRow(_ video: SavedVideo) -> some View {
+        let remove = { downloads.remove(video.id) }
+        let play = Button { onPlay(video.id) } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(video.title).font(.headline).foregroundStyle(Theme.ink).lineLimit(2)
+                    Text(formatBytes(video.bytes)).font(Theme.numeric(13)).foregroundStyle(Theme.inkSoft)
+                }
+                Spacer()
+                Image(systemName: "play.circle.fill").font(.title2).foregroundStyle(Theme.tint)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        HStack {
+            if uiTestHooks {
+                play.accessibilityAction(named: "刪除", remove)
+                // XCUITest 無法直接呼叫具名輔助使用動作，提供同一動作的按鈕。
+                Button("刪除", action: remove).buttonStyle(.borderless)
+            } else {
+                play
+            }
+        }
+        .listRowBackground(Theme.paper)
+        .listRowSeparatorTint(Theme.line)
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button("刪除", role: .destructive, action: remove)
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -45,48 +83,25 @@ struct OfflineListView: View {
                                 }
                             }
                         }
-                        Section {
-                            ForEach(downloads.saved) { video in
-                                Button {
-                                    onPlay(video.id)
-                                } label: {
-                                    HStack(alignment: .center, spacing: 12) {
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text(video.title)
-                                                .font(.headline)
-                                                .foregroundStyle(Theme.ink)
-                                                .lineLimit(2)
-                                            HStack(spacing: 8) {
-                                                Text(video.course_title)
-                                                    .lineLimit(1)
-                                                Text("·")
-                                                Text(formatBytes(video.bytes))
-                                                    .font(Theme.numeric(13))
-                                            }
-                                            .font(.caption)
-                                            .foregroundStyle(Theme.inkSoft)
-                                        }
+                        if !downloads.saved.isEmpty {
+                            summary
+                            let videos = Dictionary(downloads.saved.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                            ForEach(Array(downloads.savedGroups.enumerated()), id: \.element.id) { index, group in
+                                Section {
+                                    ForEach(group.ids, id: \.self) { id in
+                                        if let video = videos[id] { savedRow(video) }
+                                    }
+                                } header: {
+                                    HStack {
+                                        Text(group.title)
                                         Spacer()
-                                        Image(systemName: "play.circle.fill")
-                                            .font(.title2)
-                                            .foregroundStyle(Theme.tint)
+                                        Text("\(group.count) 支 · \(formatBytes(group.bytes))")
                                     }
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .listRowBackground(Theme.paper)
-                                .listRowSeparatorTint(Theme.line)
-                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                    Button("刪除", role: .destructive) {
-                                        downloads.remove(video.id)
-                                    }
+                                    .textCase(nil)
+                                    .accessibilityElement(children: .combine)
+                                    .accessibilityIdentifier("offline.group.\(index)")
                                 }
                             }
-                        } header: {
-                            let total = downloads.saved.reduce(Int64(0)) { $0 + $1.bytes }
-                            let free = freeSpace().map { Text("，手機還剩 ") + Text(formatBytes($0)).font(Theme.numeric(13)) } ?? Text("")
-                            Text("已下載 ") + Text("\(downloads.saved.count)").font(Theme.numeric(13))
-                                + Text(" 支，共 ") + Text(formatBytes(total)).font(Theme.numeric(13)) + free
                         }
                     }
                     .listStyle(.plain)

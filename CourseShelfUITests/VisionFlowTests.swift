@@ -29,6 +29,66 @@ final class VisionFlowTests: ShelfUITestCase {
         pauseForScreenshot()
     }
 
+    private func waitForRail(_ text: String) {
+        waitUntil(15, "側欄沒有顯示 \(text)") {
+            web.links.matching(NSPredicate(format: "label CONTAINS %@", text)).count > 0
+        }
+    }
+
+    private func downloadFirstEpisode(course: Int, expectedCount: Int) {
+        app.buttons["test.course.\(course)"].tap()
+        let open = app.buttons["下載這門課"]
+        XCTAssertTrue(open.waitForExistence(timeout: 15))
+        open.tap()
+        let episode = app.buttons.matching(identifier: "下載這集").firstMatch
+        XCTAssertTrue(episode.waitForExistence(timeout: 15))
+        episode.tap()
+        let count = app.staticTexts["test.savedCount"]
+        waitUntil(60, "單集下載未完成") { count.exists && count.label == String(expectedCount) }
+        app.buttons["關閉"].tap()
+        waitUntil(10, "課程下載清單未關閉") { !count.exists }
+    }
+
+    private func deleteDownloads(_ count: Int) {
+        let buttons = app.buttons.matching(identifier: "刪除")
+        for remaining in (1...count).reversed() {
+            waitUntil(10, "找不到刪除動作") { buttons.count == remaining }
+            buttons.firstMatch.tap()
+        }
+        let empty = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "還沒有下載的影片"))
+        waitUntil(10, "刪除後未顯示空白說明") { empty.count > 0 }
+    }
+
+    func testWebRailShowsNativeDownloads() {
+        app.launchEnvironment["UITEST_CLEAR_DOWNLOADS"] = "1"
+        launch()
+        waitForRail("空的")
+        downloadFirstEpisode(course: 0, expectedCount: 1)
+        waitForRail("1 支・")
+        app.buttons["已下載"].tap()
+        deleteDownloads(1)
+        app.buttons["關閉"].tap()
+        waitForRail("空的")
+    }
+
+    func testOfflineListGroupsByCourse() {
+        app.launchEnvironment["UITEST_CLEAR_DOWNLOADS"] = "1"
+        launch()
+        downloadFirstEpisode(course: 0, expectedCount: 1)
+        // 從相同的首頁連結順序選第二門課，保留第一門課的下載。
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "UITEST_CLEAR_DOWNLOADS")
+        launch()
+        downloadFirstEpisode(course: 1, expectedCount: 2)
+        app.buttons["已下載"].tap()
+        for index in 0..<2 {
+            XCTAssertTrue(app.descendants(matching: .any)["offline.group.\(index)"].waitForExistence(timeout: 10))
+        }
+        let total = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "已下載 2 支，共"))
+        XCTAssertTrue(total.firstMatch.waitForExistence(timeout: 10))
+        deleteDownloads(2)
+    }
+
     func testOpenAndCloseFromControls() {
         openVideo()
         closeButton.tap()

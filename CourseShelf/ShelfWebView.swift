@@ -1,9 +1,10 @@
 import SwiftUI
 import WebKit
+import ShelfCore
 
 // 課架網頁殼：網頁要前往 /v/<id>（播放頁）時改叫原生播放畫面。
 // 網頁是單頁程式，換頁用 history.pushState，不會觸發 WKWebView 的導覽事件，所以在網頁裡攔。
-// 網頁的「已下載」頁（/saved）讀的是瀏覽器自己存的下載，App 裡永遠是空的：改開 App 自己的已下載清單
+// 網頁顯示原生下載摘要，/saved 改開 App 自己的已下載清單。
 private let interceptScript = """
 (function () {
   function play(url) {
@@ -46,6 +47,7 @@ private let interceptScript = """
 struct ShelfWebView: UIViewRepresentable {
     static let uiTestClick = Notification.Name("ShelfWebView.uiTestClick")
     let reloadToken: Int
+    let savedJSON: String
     let onPlay: (PlayRequest) -> Void
     let onCourse: (String?) -> Void
     let onSaved: () -> Void
@@ -56,8 +58,7 @@ struct ShelfWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
-        config.userContentController.addUserScript(
-            WKUserScript(source: interceptScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        context.coordinator.installScripts(on: config.userContentController, savedJSON: savedJSON)
         config.userContentController.add(context.coordinator, name: "play")
         config.userContentController.add(context.coordinator, name: "route")
         let view = WKWebView(frame: .zero, configuration: config)
@@ -68,6 +69,7 @@ struct ShelfWebView: UIViewRepresentable {
         view.scrollView.refreshControl?.addTarget(context.coordinator, action: #selector(Coordinator.refresh(_:)), for: .valueChanged)
         context.coordinator.webView = view
         context.coordinator.lastToken = reloadToken
+        context.coordinator.lastSavedJSON = savedJSON
         view.load(URLRequest(url: Shelf.base))
         return view
     }
@@ -77,6 +79,11 @@ struct ShelfWebView: UIViewRepresentable {
         context.coordinator.onCourse = onCourse
         context.coordinator.onSaved = onSaved
         context.coordinator.onOffline = onOffline
+        let changed = context.coordinator.lastSavedJSON != savedJSON
+        if changed {
+            context.coordinator.lastSavedJSON = savedJSON
+            context.coordinator.installScripts(on: view.configuration.userContentController, savedJSON: savedJSON)
+        }
         // 關掉播放畫面後重新整理，首頁的進度才會跟上
         if context.coordinator.lastToken != reloadToken {
             context.coordinator.lastToken = reloadToken
@@ -85,6 +92,8 @@ struct ShelfWebView: UIViewRepresentable {
             } else {
                 view.reload()
             }
+        } else if changed {
+            context.coordinator.push(view)
         }
     }
 
@@ -95,6 +104,30 @@ struct ShelfWebView: UIViewRepresentable {
         var onOffline: () -> Void
         weak var webView: WKWebView?
         var lastToken = 0
+        var lastSavedJSON = "[]"
+
+        func installScripts(on controller: WKUserContentController, savedJSON: String) {
+            controller.removeAllUserScripts()
+            if let origin = NativeSavedScript.origin(of: Shelf.base) {
+                let data = NativeSavedScript.documentStartScript(json: savedJSON, origin: origin)
+                controller.addUserScript(WKUserScript(source: data, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            }
+            controller.addUserScript(WKUserScript(source: interceptScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+
+        func push(_ view: WKWebView) {
+            guard let url = view.url, let origin = NativeSavedScript.origin(of: Shelf.base),
+                  NativeSavedScript.origin(of: url) == origin else { return }
+            view.callAsyncJavaScript("""
+                const v = JSON.parse(json);
+                window.__shelfNativeSaved = v;
+                if (window.__shelfSetNativeSaved) window.__shelfSetNativeSaved(v);
+                """, arguments: ["json": lastSavedJSON], in: nil, in: .page)
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            push(webView)
+        }
 
         init(onPlay: @escaping (PlayRequest) -> Void,
              onCourse: @escaping (String?) -> Void, onSaved: @escaping () -> Void, onOffline: @escaping () -> Void) {
@@ -104,10 +137,11 @@ struct ShelfWebView: UIViewRepresentable {
             self.onOffline = onOffline
             super.init()
             // 自動操作測試用：Vision Pro 模擬器的測試程式點不到網頁裡的連結，改由網頁自己點第 n 支不同的影片
-            if ProcessInfo.processInfo.environment["UITEST_HOOKS"] == "1" {
+            if uiTestHooks {
                 NotificationCenter.default.addObserver(forName: ShelfWebView.uiTestClick, object: nil, queue: .main) { [weak self] note in
                     guard let n = note.object as? Int else { return }
-                    let js = "(function(){var seen=[],as=document.querySelectorAll('a[href*=\"/v/\"]');for(var i=0;i<as.length;i++){var h=as[i].getAttribute('href').split('?')[0];if(seen.indexOf(h)<0){seen.push(h);if(seen.length==\(n + 1)){as[i].click();return h}}}return null})()"
+                    let selector = note.userInfo?["course"] as? Bool == true ? "a[href^=\"/c/\"]" : "a[href*=\"/v/\"]"
+                    let js = "(function(){var seen=[],as=document.querySelectorAll('\(selector)');for(var i=0;i<as.length;i++){var h=as[i].getAttribute('href').split('?')[0];if(seen.indexOf(h)<0){seen.push(h);if(seen.length==\(n + 1)){as[i].click();return h}}}return null})()"
                     MainActor.assumeIsolated { self?.webView?.evaluateJavaScript(js) }
                 }
             }

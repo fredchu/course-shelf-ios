@@ -1,4 +1,5 @@
 import Foundation
+import ShelfCore
 
 // 離線下載：背景下載影片、字幕與影片資料到 Application Support/offline/<id>/
 struct SavedVideo: Codable, Identifiable, Equatable {
@@ -33,6 +34,8 @@ final class DownloadCenter: NSObject, ObservableObject, URLSessionDownloadDelega
         }
     }
 
+    @Published private(set) var webSavedJSON = "[]"
+    @Published private(set) var savedGroups: [SavedGroup] = []
     @Published private(set) var states: [String: State] = [:]
     @Published private(set) var saved: [SavedVideo] = []   // 新下載的在前
 
@@ -111,11 +114,15 @@ final class DownloadCenter: NSObject, ObservableObject, URLSessionDownloadDelega
 
     private override init() {
         super.init()
+        if uiTestHooks, ProcessInfo.processInfo.environment["UITEST_CLEAR_DOWNLOADS"] == "1" {
+            try? FileManager.default.removeItem(at: root)
+        }
         if let data = try? Data(contentsOf: index),
            let entries = try? JSONDecoder().decode([SavedVideo].self, from: data) {
             saved = entries.filter { videoFile($0.id) != nil }
             for entry in saved { states[entry.id] = .done }
         }
+        refreshSavedCaches()
         session.getAllTasks { pending in
             DispatchQueue.main.async {
                 for case let task as URLSessionDownloadTask in pending {
@@ -237,6 +244,20 @@ final class DownloadCenter: NSObject, ObservableObject, URLSessionDownloadDelega
     private func saveIndex(_ entries: [SavedVideo]) throws {
         try JSONEncoder().encode(entries).write(to: index, options: .atomic)
         saved = entries
+        refreshSavedCaches()
+    }
+
+    private func refreshSavedCaches() {
+        let entries = saved.map { video in
+            let hasSub = directory(video.id).map {
+                FileManager.default.fileExists(atPath: $0.appending(path: "sub.vtt").path)
+            } ?? false
+            return NativeSavedScript.Entry(id: video.id, title: video.title,
+                course: localDetail(video.id)?.course ?? "", course_title: video.course_title,
+                bytes: video.bytes, savedAtSeconds: video.savedAt, hasSub: hasSub)
+        }
+        webSavedJSON = NativeSavedScript.json(entries)
+        savedGroups = groupSaved(entries)
     }
 
     func remove(_ id: String) {
