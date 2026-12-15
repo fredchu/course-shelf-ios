@@ -1,4 +1,4 @@
-# 網頁顯示 App 的下載清單＋原生清單按課程分組（12-15 第 2 版；併入 agy 審查，第 1 版見 git 5923329）
+# 網頁顯示 App 的下載清單＋原生清單按課程分組（12-15 第 3 版；併入 agy 兩輪審查，第 1 版見 git 5923329、第 2 版 5f72e70）
 
 ## 問題（實機事實）
 
@@ -45,9 +45,10 @@
 
 - A1 ShelfCore 新增純函式（例：`enum NativeSavedScript`）：
   - 輸入 `[Entry]`（`id, title, course, course_title, bytes: Int64, savedAtSeconds: Double, hasSub: Bool`）。
-  - `json(_:) -> String`：`JSONEncoder` 編成陣列，`savedAt = Int64((savedAtSeconds * 1000).rounded())`；再把 `<` 換成 `<`、U+2028／U+2029 換成 ` `／` `。失敗回 `"[]"`。
-  - `documentStartScript(json:origin:) -> String`：產生 `if (location.origin === <origin 字串的 JSON>) { window.__shelfNativeSaved = <json>; }`。
-- A2 ShelfCore 單元測試：空清單；秒→整數毫秒；標題含引號、換行、斜線、`</script>`、U+2028 時，輸出用 `JSONSerialization` 解回後內容一致；`documentStartScript` 含來源檢查。
+  - `json(_:) -> String`：`JSONEncoder` 編成陣列，`savedAt = Int64((savedAtSeconds * 1000).rounded())`；再做三個替換，換成 JSON 的六字元跳脫寫法（反斜線、小寫 u、四位十六進位）：小於號 → 反斜線 u003c；行分隔字元（U+2028）→ 反斜線 u2028；段落分隔字元（U+2029）→ 反斜線 u2029。Swift 原始碼裡用 `"\\u003c"` 這類寫法表示這六個字元。失敗回 `"[]"`。
+  - `origin(of url: URL) -> String?`：scheme、host 轉小寫（IPv6 host 加方括號），省略預設埠（http 80、https 443），不含路徑；格式同瀏覽器 `location.origin`（例：`https://nas.example.com`、`http://127.0.0.1:8850`）。
+  - `documentStartScript(json:origin:) -> String`：產生「若 `location.origin` 等於（origin 字串的 JSON 寫法）就設 `window.__shelfNativeSaved = json`」的腳本；origin 由 `origin(of: Shelf.base)` 提供。
+- A2 ShelfCore 單元測試：空清單；秒→整數毫秒；標題含引號、換行、斜線、`</script>`、U+2028、U+2029 時：(a) 編碼後字串本身不含小於號、不含 U+2028、不含 U+2029 原字元，(b) 用 `JSONSerialization` 解回後內容與原標題一致；`origin(of:)`：大寫 host、`:443`、`:80`、非預設埠 8850、帶路徑的網址；`documentStartScript` 含來源檢查字串。
 
 ### DownloadCenter（`Downloads.swift`）
 
@@ -62,15 +63,15 @@
   1. **先**處理清單：`savedJSON != coordinator.lastSavedJSON` → 更新 `lastSavedJSON`、`installScripts`。
   2. **再**處理 `reloadToken`（既有邏輯）。若這一輪觸發了 `load`/`reload`，不推送到舊頁（新頁會從文件開頭腳本拿到）。
   3. 清單有變、且沒觸發重新載入 → 呼叫 `coordinator.push(view)`。
-- A8 `push(_ view:)`：`view.url` 與 `Shelf.base` 同源（scheme、host、port）才做；用 `callAsyncJavaScript("const v = JSON.parse(json); window.__shelfNativeSaved = v; if (window.__shelfSetNativeSaved) window.__shelfSetNativeSaved(v);", arguments: ["json": lastSavedJSON], in: nil, in: .page)`，不把 JSON 拼進 JS 字串。
+- A8 `push(_ view:)`：`origin(of: view.url) == origin(of: Shelf.base)` 才做；用 `callAsyncJavaScript("const v = JSON.parse(json); window.__shelfNativeSaved = v; if (window.__shelfSetNativeSaved) window.__shelfSetNativeSaved(v);", arguments: ["json": lastSavedJSON], in: nil, in: .page)`，不把 JSON 拼進 JS 字串。（既有訊息來源檢查的 port 預設值問題不在本次範圍。）
 - A9 `Coordinator` 實作 `webView(_:didFinish:)`：載入完成就 `push(webView)` 一次，補上「導覽途中清單變動」的空窗。
 
 ### 原生清單按課程分組（`OfflineList.swift`）
 
 - C1 已下載區改成「每門課一段」：段標題＝課程名稱，旁邊寫這門課支數與容量。
-- C2 分組代號：`DownloadCenter` 提供 `course(of id:)`（讀 `localDetail(id)?.course`，讀不到用該筆 `course_title`）；分組在 `saved` 改變時算好快取，畫面不在每次重繪時讀檔。
+- C2 分組：ShelfCore 新增純函式 `groupSaved`（輸入每筆的 id、課程代號、課程名、容量、下載時間；輸出有序的課程段，每段含課程名、支數、總容量、段內影片 id）。課程代號：`localDetail(id)?.course` 非空字串才用，否則用該筆 `course_title`。`DownloadCenter` 在 `init()`、`saveIndex()` 重算並發布 `@Published private(set) var savedGroups`；畫面只讀這個快取，不讀檔。不對外提供會讀檔的 `course(of:)`。ShelfCore 單元測試：兩門課交錯下載的段順序與段內順序、空代號退回課程名、空清單。
 - C3 段的順序：該課最近一次下載越新越前；段內維持「新下載的在前」。
-- C4 總計列（`已下載 N 支，共 X，手機還剩 Y`）保留，放在所有課程段之前；每一列不再重複課程名，只留容量。
+- C4 總計列（`已下載 N 支，共 X，手機還剩 Y`）在 `saved` 非空時顯示，放在所有課程段之前，用不黏頂的一般列（不放在空 Section 的 header）；課程段標題加 `.textCase(nil)`，支數與容量沿用既有翻譯字串 `"%lld 支 · %@"`；每一列不再重複課程名，只留容量。課程段標題加識別碼 `offline.group.<序號>`。
 - C5 下載中區、左滑刪除、點一列播放，行為不變。iPhone 與 Vision Pro 共用。
 
 ## 不做（NON-GOALS）
@@ -83,9 +84,13 @@
 
 - 網頁：`npm test`、`npm run build`（`web/`）全過。
 - ShelfCore：`swift test` 全過（含 A2）。
+- 測試掛鉤（只在 `UITEST_HOOKS=1`）：
+  - `test.course.<n>`：比照 `test.play.<n>`，讓網頁點第 n 個不同的 `a[href^="/c/"]` 課程連結（模擬器點不到網頁連結）。
+  - 啟動參數 `UITEST_CLEAR_DOWNLOADS=1`：`DownloadCenter` 讀索引前清空 `offline/` 資料夾，測試從乾淨狀態開始。
+  - `OfflineListView` 每列加 `.accessibilityAction(named: "刪除")` 呼叫同一個刪除；測試用它刪，不靠左滑手勢。
 - visionOS UI 測試（示範伺服器要先換成新版網頁映像）：
-  - 新增 `testWebRailShowsNativeDownloads`：不開播放器（網頁維持 1280pt 寬，側欄容量看得到）。先清掉殘留下載。從課程頁下載鈕（`CourseDownloadSheet`）下載一支 → 用 `web.links` 找 label 含 `1 支・` 的連結（容量在連結裡，不是 staticText）；再打開原生已下載清單刪除 → 不重新整理，`web.links` 回到含 `空的`。
-  - 新增 `testOfflineListGroupsByCourse`：下載兩門不同課程各一支示範片 → 原生清單出現兩個課程段標題；全部刪掉後回到空白說明。
+  - 新增 `testWebRailShowsNativeDownloads`：帶 `UITEST_CLEAR_DOWNLOADS=1` 啟動，不開播放器（網頁維持 1280pt 寬，側欄容量看得到）。`web.links` 有含 `空的` 的連結 → 按 `test.course.0` 進課程頁 → 按「下載這門課」開 `CourseDownloadSheet` → 按第一個「下載這集」→ 等完成後關掉 sheet → `web.links` 出現 label 含 `1 支・` 的連結（不重新整理）→ 開原生已下載清單，用「刪除」動作刪掉 → 按「關閉」收掉 sheet → `web.links` 回到含 `空的`。
+  - 新增 `testOfflineListGroupsByCourse`：帶 `UITEST_CLEAR_DOWNLOADS=1` 啟動。用 `test.course.0`、`test.course.1` 各進一門課（示範伺服器有 sat 範例課程、讀書會、講座三門），各下載一集 → 開原生已下載清單，出現 `offline.group.0`、`offline.group.1` 兩個段標題，且總計寫 2 支 → 用「刪除」動作刪光 → 出現空白說明。
   - 既有全部 visionOS、iPhone UI 測試不退步。
 - 實機（Fred）：Vision Pro 側欄顯示 `10 支・…`；課程頁已下載的集數有「已下載」標籤；原生清單按課程分段。
 
