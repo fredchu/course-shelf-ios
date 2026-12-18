@@ -199,6 +199,7 @@ final class PlayerModel: ObservableObject {
             if fromNetwork { ProgressSync.remember(ProgressEntry(video: videoID, position: d.position, length: d.length, watched_at: d.watched_at)) }
             observe()
             setUpRemote(title: d.title, course: d.course_title)
+            loadArtwork(url: url, at: target)
             await player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
             guard canContinueStart else { return }
             gate = SendGate(last: target)
@@ -377,6 +378,25 @@ final class PlayerModel: ObservableObject {
     }
 
     private var nowPlayingBase: [String: Any] = [:]
+
+    // 控制中心與鎖定畫面的圖：截續播位置那一格（從頭播就截第 1 分鐘，開頭常是黑畫面）
+    private func loadArtwork(url: URL, at seconds: Double) {
+        Task { [weak self] in
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 600, height: 600)
+            generator.requestedTimeToleranceBefore = CMTime(seconds: 5, preferredTimescale: 600)
+            generator.requestedTimeToleranceAfter = CMTime(seconds: 5, preferredTimescale: 600)
+            let time = CMTime(seconds: seconds > 1 ? seconds : 60, preferredTimescale: 600)
+            var cg = try? await generator.image(at: time).image
+            if cg == nil { cg = try? await generator.image(at: .zero).image }
+            guard let cg else { return }
+            let image = UIImage(cgImage: cg)
+            guard let self, !self.stopped, !self.nowPlayingBase.isEmpty else { return }
+            self.nowPlayingBase[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            self.updateNowPlaying()
+        }
+    }
 
     private func updateNowPlaying() {
         guard !stopped, !nowPlayingBase.isEmpty else { return }
