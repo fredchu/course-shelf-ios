@@ -800,6 +800,16 @@
           }
         }
       }
+    },
+    "這門課的清單": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Course list"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

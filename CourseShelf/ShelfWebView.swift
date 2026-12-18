@@ -46,6 +46,8 @@ private let interceptScript = """
 
 struct ShelfWebView: UIViewRepresentable {
     static let uiTestClick = Notification.Name("ShelfWebView.uiTestClick")
+    // 播放畫面的「這門課的清單」：object 是課程代號
+    static let openCourse = Notification.Name("ShelfWebView.openCourse")
     let reloadToken: Int
     let savedJSON: String
     let onPlay: (PlayRequest) -> Void
@@ -136,6 +138,20 @@ struct ShelfWebView: UIViewRepresentable {
             self.onSaved = onSaved
             self.onOffline = onOffline
             super.init()
+            // 網頁是單頁程式：改網址後送 popstate，網頁的路由就會換頁（不重新載入）
+            NotificationCenter.default.addObserver(forName: ShelfWebView.openCourse, object: nil, queue: .main) { [weak self] note in
+                guard let id = note.object as? String, !id.isEmpty else { return }
+                MainActor.assumeIsolated {
+                    self?.webView?.callAsyncJavaScript("""
+                        const p = '/c/' + encodeURIComponent(id);
+                        if (location.pathname !== p) {
+                          history.pushState(null, '', p);
+                          window.scrollTo(0, 0);
+                          dispatchEvent(new PopStateEvent('popstate'));
+                        }
+                        """, arguments: ["id": id], in: nil, in: .page)
+                }
+            }
             // 自動操作測試用：Vision Pro 模擬器的測試程式點不到網頁裡的連結，改由網頁自己點第 n 支不同的影片
             if uiTestHooks {
                 NotificationCenter.default.addObserver(forName: ShelfWebView.uiTestClick, object: nil, queue: .main) { [weak self] note in

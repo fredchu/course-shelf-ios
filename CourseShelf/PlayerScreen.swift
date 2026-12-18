@@ -69,6 +69,7 @@ struct PlayerScreen: View {
                         }
                     }
                     Spacer()
+                    courseButton
                     favoriteButton
                     downloadButton
                         #if os(visionOS)
@@ -278,6 +279,29 @@ struct PlayerScreen: View {
         toastTask = nil
         notesStore?.delete(note)
         withAnimation { toastNote = nil }
+    }
+
+    // 背後的網頁換到這門課的清單；iPhone 同時關掉播放畫面，Vision Pro 清單就在旁邊、影片繼續播
+    private var courseButton: some View {
+        Button {
+            guard let course = model.detail?.course, !course.isEmpty else { return }
+            NotificationCenter.default.post(name: ShelfWebView.openCourse, object: course)
+            #if !os(visionOS)
+            dismiss()
+            #endif
+        } label: {
+            Image(systemName: "list.bullet")
+                .font(.title3)
+                #if os(visionOS)
+                .foregroundStyle(Color(red: 0x3D / 255, green: 0x2F / 255, blue: 0x0C / 255))
+                #else
+                .foregroundStyle(Theme.ink)
+                #endif
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .disabled(model.detail == nil)
+        .accessibilityIdentifier("player.course")
+        .accessibilityLabel("這門課的清單")
     }
 
     private var favoriteButton: some View {
